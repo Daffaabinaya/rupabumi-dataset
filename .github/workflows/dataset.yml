@@ -1,0 +1,64 @@
+name: dataset-rupabumi
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7 */6 * * *'
+concurrency:
+  group: dataset-rupabumi
+  cancel-in-progress: false
+jobs:
+  jalan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      OUT_LOKAL: /home/runner/out/Rupabumi_Dataset
+      REMOTE: drive:Rupabumi_Dataset
+    steps:
+      - uses: actions/checkout@v4
+      - name: Siapkan rclone
+        env:
+          RCLONE_DRIVE_TOKEN: ${{ secrets.RCLONE_DRIVE_TOKEN }}
+        run: |
+          curl -fsSL https://rclone.org/install.sh | sudo bash
+          mkdir -p ~/.config/rclone
+          printf '[drive]\ntype = drive\nscope = drive\ntoken = %s\n' "$RCLONE_DRIVE_TOKEN" > ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
+          rclone lsf "$REMOTE" --max-depth 1 | head -5
+      - name: Cek apakah sudah selesai semua
+        id: cek
+        run: |
+          if rclone lsf "$REMOTE/_SELESAI_ACTIONS.txt" 2>/dev/null | grep -q .; then echo "selesai=1" >> $GITHUB_OUTPUT; else echo "selesai=0" >> $GITHUB_OUTPUT; fi
+      - name: Kosongkan disk runner
+        if: steps.cek.outputs.selesai == '0'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h /
+      - uses: actions/setup-python@v5
+        if: steps.cek.outputs.selesai == '0'
+        with:
+          python-version: '3.11'
+      - name: Pasang pustaka
+        if: steps.cek.outputs.selesai == '0'
+        run: pip -q install geopandas pyogrio rasterio s3fs pyarrow contourpy openpyxl shapely pandas numpy
+      - name: Ambil penanda selesai dan cache dari Drive
+        if: steps.cek.outputs.selesai == '0'
+        run: |
+          mkdir -p "$OUT_LOKAL"
+          rclone copy "$REMOTE" "$OUT_LOKAL" --include "SELESAI*.txt" --include "JALANKAN_SENTINEL.txt" --include "_cache_overture/**" --transfers 8 --checkers 16
+          find "$OUT_LOKAL" -name 'SELESAI*.txt' | wc -l
+      - name: Jalankan (maks 5 jam 20 menit) sambil mengunggah
+        if: steps.cek.outputs.selesai == '0'
+        run: |
+          ( while true; do sleep 300
+              rclone move "$OUT_LOKAL" "$REMOTE" --exclude "SELESAI*.txt" --exclude "_cache_overture/**" --exclude "_SELESAI_ACTIONS.txt" --min-age 2m --transfers 4 -q
+              rclone copy "$OUT_LOKAL" "$REMOTE" --include "SELESAI*.txt" -q
+            done ) &
+          set +e
+          timeout 320m python -u jalankan_actions.py
+          echo "kode keluar: $?"
+          exit 0
+      - name: Unggah sisa hasil
+        if: always() && steps.cek.outputs.selesai == '0'
+        run: |
+          rclone move "$OUT_LOKAL" "$REMOTE" --exclude "SELESAI*.txt" --exclude "_cache_overture/**" --exclude "_SELESAI_ACTIONS.txt" --transfers 4
+          rclone copy "$OUT_LOKAL" "$REMOTE" --include "SELESAI*.txt" --include "_SELESAI_ACTIONS.txt"
