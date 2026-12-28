@@ -1,18 +1,27 @@
 name: dataset-rupabumi
 on:
   workflow_dispatch:
+    inputs:
+      kode:
+        description: 'Satu kode provinsi untuk uji, misal 31 (kosongkan untuk semua provinsi)'
+        required: false
+        default: ''
   schedule:
     - cron: '7 */6 * * *'
 concurrency:
   group: dataset-rupabumi
   cancel-in-progress: false
+env:
+  OUT_LOKAL: /home/runner/out/Rupabumi_Dataset
+  REMOTE: drive:Rupabumi_Dataset
+  PENANDA_AKHIR: SELESAI_TAHAP5.txt
+  JUMLAH_KAB: '514'
 jobs:
-  jalan:
+  persiapan:
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    env:
-      OUT_LOKAL: /home/runner/out/Rupabumi_Dataset
-      REMOTE: drive:Rupabumi_Dataset
+    outputs:
+      selesai: ${{ steps.cek.outputs.selesai }}
     steps:
       - uses: actions/checkout@v4
       - name: Siapkan rclone
@@ -25,42 +34,139 @@ jobs:
           mkdir -p ~/.config/rclone
           printf '[drive]\ntype = drive\nscope = drive\nclient_id = %s\nclient_secret = %s\ntoken = %s\n' "$RCLONE_CLIENT_ID" "$RCLONE_CLIENT_SECRET" "$RCLONE_DRIVE_TOKEN" > ~/.config/rclone/rclone.conf
           chmod 600 ~/.config/rclone/rclone.conf
-          rclone lsf "$REMOTE" --max-depth 1 | head -5
       - name: Cek apakah sudah selesai semua
         id: cek
         run: |
           if rclone lsf "$REMOTE/_SELESAI_ACTIONS.txt" 2>/dev/null | grep -q .; then echo "selesai=1" >> $GITHUB_OUTPUT; else echo "selesai=0" >> $GITHUB_OUTPUT; fi
       - name: Kosongkan disk runner
         if: steps.cek.outputs.selesai == '0'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
-          df -h /
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
       - uses: actions/setup-python@v5
         if: steps.cek.outputs.selesai == '0'
         with:
           python-version: '3.11'
       - name: Pasang pustaka
         if: steps.cek.outputs.selesai == '0'
-        run: pip -q install geopandas pyogrio rasterio s3fs pyarrow contourpy openpyxl shapely pandas numpy
-      - name: Ambil penanda selesai dan cache dari Drive
+        run: pip -q install geopandas pyogrio rasterio s3fs pyarrow contourpy openpyxl shapely pandas numpy scipy scikit-image pysheds numba netCDF4 h5netcdf xarray pystac-client
+      - name: Ambil penanda dan cache dari Drive
         if: steps.cek.outputs.selesai == '0'
         run: |
-          mkdir -p "$OUT_LOKAL"
-          rclone copy "$REMOTE" "$OUT_LOKAL" --include "SELESAI*.txt" --include "JALANKAN_SENTINEL.txt" --include "_cache_overture/**" --transfers 8 --checkers 16
-          find "$OUT_LOKAL" -name 'SELESAI*.txt' | wc -l
-      - name: Jalankan (maks 5 jam 20 menit) sambil mengunggah
+          mkdir -p "$OUT_LOKAL" /home/runner/cache
+          rclone copy "$REMOTE" "$OUT_LOKAL" --include "paket/nasional/SELESAI*.txt" --include "_cache_overture/**" --transfers 8
+          rclone copy "$REMOTE/_cache_fase2" /home/runner/cache/fase2 --transfers 8 || true
+          rclone copy "$REMOTE/_cache_fase3" /home/runner/cache/fase3 --transfers 8 || true
+          rclone copy "$REMOTE/_cache_fase4" /home/runner/cache/fase4 --transfers 8 || true
+      - name: Persiapan (nasional dan cache)
         if: steps.cek.outputs.selesai == '0'
+        run: |
+          set +e
+          timeout 300m python -u jalankan_paralel.py persiapan
+          echo "kode keluar: $?"
+      - name: Unggah hasil dan cache
+        if: always() && steps.cek.outputs.selesai == '0'
+        run: |
+          rclone move "$OUT_LOKAL" "$REMOTE" --exclude "SELESAI*.txt" --exclude "_cache_*/**" --exclude "_SELESAI_ACTIONS.txt" --transfers 4 --tpslimit 8
+          rclone copy "$OUT_LOKAL" "$REMOTE" --include "SELESAI*.txt" --tpslimit 8
+          rclone copy "$OUT_LOKAL/_cache_overture" "$REMOTE/_cache_overture" --transfers 4 || true
+          rclone copy "$OUT_LOKAL/_cache_fase2" "$REMOTE/_cache_fase2" --transfers 4 || true
+          rclone copy "$OUT_LOKAL/_cache_fase3" "$REMOTE/_cache_fase3" --transfers 4 || true
+          rclone copy "$OUT_LOKAL/_cache_fase4" "$REMOTE/_cache_fase4" --transfers 4 || true
+
+  provinsi:
+    needs: persiapan
+    if: needs.persiapan.outputs.selesai == '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        kode: ${{ fromJSON(inputs.kode != '' && format('["{0}"]', inputs.kode) || '["11","12","13","14","15","16","17","18","19","21","31","32","33","34","35","36","51","52","53","61","62","63","64","65","71","72","73","74","75","76","81","82","91","92","93","94","95","96"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Siapkan rclone
+        env:
+          RCLONE_DRIVE_TOKEN: ${{ secrets.RCLONE_DRIVE_TOKEN }}
+          RCLONE_CLIENT_ID: ${{ secrets.RCLONE_CLIENT_ID }}
+          RCLONE_CLIENT_SECRET: ${{ secrets.RCLONE_CLIENT_SECRET }}
+        run: |
+          curl -fsSL https://rclone.org/install.sh | sudo bash
+          mkdir -p ~/.config/rclone
+          printf '[drive]\ntype = drive\nscope = drive\nclient_id = %s\nclient_secret = %s\ntoken = %s\n' "$RCLONE_CLIENT_ID" "$RCLONE_CLIENT_SECRET" "$RCLONE_DRIVE_TOKEN" > ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
+      - name: Kosongkan disk runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Pasang pustaka
+        run: pip -q install geopandas pyogrio rasterio s3fs pyarrow contourpy openpyxl shapely pandas numpy scipy scikit-image pysheds numba netCDF4 h5netcdf xarray pystac-client
+      - name: Ambil penanda provinsi ini dan cache dari Drive
+        env:
+          KODE: ${{ matrix.kode }}
+        run: |
+          mkdir -p "$OUT_LOKAL" /home/runner/cache
+          rclone copy "$REMOTE" "$OUT_LOKAL" --include "paket/kabkota/${KODE}_*/**/SELESAI*.txt" --include "paket/provinsi/${KODE}_*/SELESAI*.txt" --include "JALANKAN_SENTINEL.txt" --include "_cache_overture/**" --transfers 8 --tpslimit 8
+          rclone copy "$REMOTE/_cache_fase2" /home/runner/cache/fase2 --transfers 8 --tpslimit 8 || true
+          rclone copy "$REMOTE/_cache_fase3" /home/runner/cache/fase3 --transfers 8 --tpslimit 8 || true
+          rclone copy "$REMOTE/_cache_fase4" /home/runner/cache/fase4 --transfers 8 --tpslimit 8 || true
+          find "$OUT_LOKAL" -name 'SELESAI*.txt' | wc -l
+      - name: Jalankan provinsi (maks 4 jam 20 menit) sambil mengunggah
+        env:
+          KODE: ${{ matrix.kode }}
         run: |
           ( while true; do sleep 300
-              rclone move "$OUT_LOKAL" "$REMOTE" --exclude "SELESAI*.txt" --exclude "_cache_overture/**" --exclude "_SELESAI_ACTIONS.txt" --min-age 2m --transfers 4 -q
-              rclone copy "$OUT_LOKAL" "$REMOTE" --include "SELESAI*.txt" -q
+              rclone move "$OUT_LOKAL" "$REMOTE" --exclude "SELESAI*.txt" --exclude "_cache_*/**" --exclude "_SELESAI_ACTIONS.txt" --min-age 2m --transfers 4 --tpslimit 8 -q
+              rclone copy "$OUT_LOKAL" "$REMOTE" --include "SELESAI*.txt" --exclude "_cache_*/**" --tpslimit 8 -q
             done ) &
           set +e
-          timeout 320m python -u jalankan_actions.py
+          timeout 260m python -u jalankan_paralel.py "$KODE"
           echo "kode keluar: $?"
           exit 0
       - name: Unggah sisa hasil
-        if: always() && steps.cek.outputs.selesai == '0'
+        if: always()
         run: |
-          rclone move "$OUT_LOKAL" "$REMOTE" --exclude "SELESAI*.txt" --exclude "_cache_overture/**" --exclude "_SELESAI_ACTIONS.txt" --transfers 4
-          rclone copy "$OUT_LOKAL" "$REMOTE" --include "SELESAI*.txt" --include "_SELESAI_ACTIONS.txt"
+          rclone move "$OUT_LOKAL" "$REMOTE" --exclude "SELESAI*.txt" --exclude "_cache_*/**" --exclude "_SELESAI_ACTIONS.txt" --transfers 4 --tpslimit 8
+          rclone copy "$OUT_LOKAL" "$REMOTE" --include "SELESAI*.txt" --exclude "_cache_*/**" --tpslimit 8
+      - name: Tahap 5 (vektor jadi SHP, GeoPackage dibuang setelah SHP lolos cek)
+        if: always()
+        env:
+          KODE: ${{ matrix.kode }}
+        run: |
+          set +e
+          timeout 75m python -u rupabumi_tahap5.py "$KODE"
+          echo "kode keluar: $?"
+          exit 0
+
+  akhir:
+    needs: [persiapan, provinsi]
+    if: always() && needs.persiapan.outputs.selesai == '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Siapkan rclone
+        env:
+          RCLONE_DRIVE_TOKEN: ${{ secrets.RCLONE_DRIVE_TOKEN }}
+          RCLONE_CLIENT_ID: ${{ secrets.RCLONE_CLIENT_ID }}
+          RCLONE_CLIENT_SECRET: ${{ secrets.RCLONE_CLIENT_SECRET }}
+        run: |
+          curl -fsSL https://rclone.org/install.sh | sudo bash
+          mkdir -p ~/.config/rclone
+          printf '[drive]\ntype = drive\nscope = drive\nclient_id = %s\nclient_secret = %s\ntoken = %s\n' "$RCLONE_CLIENT_ID" "$RCLONE_CLIENT_SECRET" "$RCLONE_DRIVE_TOKEN" > ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Pasang pustaka
+        run: pip -q install geopandas pyogrio shapely pandas numpy
+      - name: Hitung kab/kota yang selesai, lalu tahap 5 paket nasional
+        run: |
+          n=$(rclone lsf -R "$REMOTE/paket/kabkota" --include "$PENANDA_AKHIR" | wc -l)
+          echo "kab/kota selesai sampai tahap terakhir: $n dari $JUMLAH_KAB"
+          if [ "$n" -ge "$JUMLAH_KAB" ]; then
+            timeout 300m python -u rupabumi_tahap5.py nasional
+            sisa=$(rclone lsf -R "$REMOTE/paket" --include "LOG_TAHAP5_GAGAL.txt" | wc -l)
+            echo "folder dengan zip gagal tahap 5: $sisa"
+            if [ "$sisa" -eq 0 ]; then echo "semua selesai" > /tmp/_SELESAI_ACTIONS.txt; rclone copy /tmp/_SELESAI_ACTIONS.txt "$REMOTE"; fi
+          fi
