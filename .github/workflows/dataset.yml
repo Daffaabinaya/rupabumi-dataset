@@ -9,7 +9,7 @@ concurrency:
 env:
   OUT_LOKAL: /home/runner/out/Rupabumi_Dataset
   REMOTE: drive:Rupabumi_Dataset
-  PENANDA_AKHIR: SELESAI_FASE4.txt
+  PENANDA_AKHIR: SELESAI_TAHAP5.txt
   JUMLAH_KAB: '514'
 jobs:
   persiapan:
@@ -106,7 +106,7 @@ jobs:
           rclone copy "$REMOTE/_cache_fase3" /home/runner/cache/fase3 --transfers 8 --tpslimit 8 || true
           rclone copy "$REMOTE/_cache_fase4" /home/runner/cache/fase4 --transfers 8 --tpslimit 8 || true
           find "$OUT_LOKAL" -name 'SELESAI*.txt' | wc -l
-      - name: Jalankan provinsi (maks 5 jam 20 menit) sambil mengunggah
+      - name: Jalankan provinsi (maks 4 jam 20 menit) sambil mengunggah
         env:
           KODE: ${{ matrix.kode }}
         run: |
@@ -115,7 +115,7 @@ jobs:
               rclone copy "$OUT_LOKAL" "$REMOTE" --include "SELESAI*.txt" --exclude "_cache_*/**" --tpslimit 8 -q
             done ) &
           set +e
-          timeout 320m python -u jalankan_paralel.py "$KODE"
+          timeout 260m python -u jalankan_paralel.py "$KODE"
           echo "kode keluar: $?"
           exit 0
       - name: Unggah sisa hasil
@@ -123,11 +123,21 @@ jobs:
         run: |
           rclone move "$OUT_LOKAL" "$REMOTE" --exclude "SELESAI*.txt" --exclude "_cache_*/**" --exclude "_SELESAI_ACTIONS.txt" --transfers 4 --tpslimit 8
           rclone copy "$OUT_LOKAL" "$REMOTE" --include "SELESAI*.txt" --exclude "_cache_*/**" --tpslimit 8
+      - name: Tahap 5 (vektor jadi SHP, GeoPackage dibuang setelah SHP lolos cek)
+        if: always()
+        env:
+          KODE: ${{ matrix.kode }}
+        run: |
+          set +e
+          timeout 75m python -u rupabumi_tahap5.py "$KODE"
+          echo "kode keluar: $?"
+          exit 0
 
   akhir:
     needs: [persiapan, provinsi]
     if: always() && needs.persiapan.outputs.selesai == '0'
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - name: Siapkan rclone
         env:
@@ -139,8 +149,19 @@ jobs:
           mkdir -p ~/.config/rclone
           printf '[drive]\ntype = drive\nscope = drive\nclient_id = %s\nclient_secret = %s\ntoken = %s\n' "$RCLONE_CLIENT_ID" "$RCLONE_CLIENT_SECRET" "$RCLONE_DRIVE_TOKEN" > ~/.config/rclone/rclone.conf
           chmod 600 ~/.config/rclone/rclone.conf
-      - name: Hitung kab/kota yang selesai
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Pasang pustaka
+        run: pip -q install geopandas pyogrio shapely pandas numpy
+      - name: Hitung kab/kota yang selesai, lalu tahap 5 paket nasional
         run: |
           n=$(rclone lsf -R "$REMOTE/paket/kabkota" --include "$PENANDA_AKHIR" | wc -l)
-          echo "kab/kota selesai sampai fase terakhir: $n dari $JUMLAH_KAB"
-          if [ "$n" -ge "$JUMLAH_KAB" ]; then echo "semua selesai" > /tmp/_SELESAI_ACTIONS.txt; rclone copy /tmp/_SELESAI_ACTIONS.txt "$REMOTE"; fi
+          echo "kab/kota selesai sampai tahap terakhir: $n dari $JUMLAH_KAB"
+          if [ "$n" -ge "$JUMLAH_KAB" ]; then
+            timeout 300m python -u rupabumi_tahap5.py nasional
+            sisa=$(rclone lsf -R "$REMOTE/paket" --include "LOG_TAHAP5_GAGAL.txt" | wc -l)
+            echo "folder dengan zip gagal tahap 5: $sisa"
+            if [ "$sisa" -eq 0 ]; then echo "semua selesai" > /tmp/_SELESAI_ACTIONS.txt; rclone copy /tmp/_SELESAI_ACTIONS.txt "$REMOTE"; fi
+          fi
