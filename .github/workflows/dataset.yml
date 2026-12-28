@@ -15,6 +15,7 @@ env:
   OUT_LOKAL: /home/runner/out/Rupabumi_Dataset
   REMOTE: drive:Rupabumi_Dataset
   PENANDA_AKHIR: SELESAI_TAHAP5.txt
+  FASE4: '0'  # fase 4 ditunda sampai sumbernya diperbaiki; ubah ke '1' untuk menjalankan
   JUMLAH_KAB: '514'
 jobs:
   persiapan:
