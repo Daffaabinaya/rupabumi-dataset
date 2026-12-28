@@ -37,8 +37,8 @@ else:
     import rupabumi_fase3 as f3
     gagal3 = f3.jalankan_fase3([kode])
     gagal4 = '-'
-    if os.path.exists(P(r.CFG['CACHE'], 'fase4', 'status_sumber.json')):
+    if os.environ.get('FASE4', '1') == '1' and os.path.exists(P(r.CFG['CACHE'], 'fase4', 'status_sumber.json')):
         import rupabumi_fase4 as f4
         gagal4 = f4.jalankan_fase4([kode])
-    else: r.log(f'PROVINSI {kode}: cache nasional fase 4 belum ada, fase 4 menunggu putaran berikutnya')
+    else: r.log(f'PROVINSI {kode}: fase 4 ditunda (sumber sedang diperbaiki atau cache belum ada)')
     r.log(f'PROVINSI {kode} SELESAI. Gagal fase 1: {gagal1 or "-"}; fase 2: {gagal2 or "-"}; fase 3: {gagal3 or "-"}; fase 4: {gagal4 or "-"}')
