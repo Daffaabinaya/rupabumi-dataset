@@ -28,10 +28,17 @@ else:
     kode = mode
     r.siapkan_cache()
     gagal1 = r.jalankan([kode], ('provinsi', 'kabkota'))
+    if not os.path.exists(P(r.CFG['CACHE'], 'fase2', 'status_sumber.json')):
+        r.log(f'PROVINSI {kode}: cache nasional fase 2 belum ada, fase 2-4 menunggu putaran berikutnya')
+        sys.exit(0)
+    os.environ['F2_HANYA_CACHE'] = '1'
     g = fase2(); g['siapkan_fase2'](); g['muat_vektor'](); g['nasional_f2'] = lambda: None
     gagal2 = g['jalankan_fase2']([kode], ('provinsi', 'kabkota'))
     import rupabumi_fase3 as f3
     gagal3 = f3.jalankan_fase3([kode])
-    import rupabumi_fase4 as f4
-    gagal4 = f4.jalankan_fase4([kode])
+    gagal4 = '-'
+    if os.path.exists(P(r.CFG['CACHE'], 'fase4', 'status_sumber.json')):
+        import rupabumi_fase4 as f4
+        gagal4 = f4.jalankan_fase4([kode])
+    else: r.log(f'PROVINSI {kode}: cache nasional fase 4 belum ada, fase 4 menunggu putaran berikutnya')
     r.log(f'PROVINSI {kode} SELESAI. Gagal fase 1: {gagal1 or "-"}; fase 2: {gagal2 or "-"}; fase 3: {gagal3 or "-"}; fase 4: {gagal4 or "-"}')

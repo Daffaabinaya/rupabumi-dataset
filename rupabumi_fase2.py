@@ -34,11 +34,11 @@ def ambil(url, tries=3, timeout=300):
         except Exception as e: err = e
         time.sleep(4 * (i + 1))
     raise err
-def unduh(url, out, tries=3):
+def unduh(url, out, tries=3, timeout=600):
     if os.path.exists(out) and os.path.getsize(out) > 0: return out
     for i in range(tries):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=600) as s, open(out + '.part', 'wb') as d:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as s, open(out + '.part', 'wb') as d:
                 shutil.copyfileobj(s, d, 1 << 20)
             os.replace(out + '.part', out); return out
         except urllib.error.HTTPError as e:
@@ -88,7 +88,7 @@ def _chirps_file(sub_tif, tmpdir):
     for b in CH_BASE:
         for ext in ('', '.gz'):
             f = P(tmpdir, os.path.basename(sub_tif) + ext)
-            try: return unduh(f'{b}/{sub_tif}{ext}', f, tries=2)
+            try: return unduh(f'{b}/{sub_tif}{ext}', f, tries=2, timeout=120)
             except Exception: pass
     return None
 def _jendela(path):
@@ -104,8 +104,13 @@ def chirps():
     tA = P(F2, 'chirps_tahunan.tif'); tM = P(F2, 'chirps_bulanan.tif')
     if os.path.exists(tA) and os.path.exists(tM): return True
     tmp = P(CFG['WORK'], 'chirps'); os.makedirs(tmp, exist_ok=True)
+    batas = time.time() + float(os.environ.get('CHIRPS_MENIT', '90')) * 60  # jatah waktu unduh CHIRPS
+    hit = {'n': 0}
     def satu(sub):
+        if time.time() > batas: return None
         f = _chirps_file(sub, tmp)
+        hit['n'] += 1
+        if hit['n'] % 25 == 0: log(f'  CHIRPS {hit["n"]} file diproses')
         if not f: return None
         try: return _jendela(f)
         finally: os.remove(f)
@@ -263,9 +268,16 @@ def mangrove():
     g.to_file(out, driver='GPKG'); os.remove(z); log('mangrove siap', len(g)); return True
 
 def siapkan_fase2():
+    st = P(F2, 'status_sumber.json')
+    if os.environ.get('F2_HANYA_CACHE') == '1':
+        # job provinsi: jangan mengunduh ulang data nasional, pakai cache dari job persiapan
+        if os.path.exists(st): STATUS.update(json.load(open(st)))
+        return STATUS
     for nm, fn in [('CHIRPS', chirps), ('WorldPop', worldpop), ('Banjir JRC', banjir), ('FIRMS', firms), ('Gempa USGS', gempa), ('Sesar GEM', sesar), ('Mangrove GMW', mangrove)]:
+        log('mulai sumber:', nm)
         try: fn(); STATUS[nm] = 'siap'; log('sumber siap:', nm)
         except Exception as e: STATUS[nm] = 'gagal: ' + repr(e)[:150]; log('SUMBER GAGAL (dilewati):', nm, repr(e)[:200])
+        json.dump(STATUS, open(st, 'w'), indent=1)
     try:
         _soil_baca(SG.format(p='phh2o', d='0-5cm'), [114.5, -3.5, 114.6, -3.4]); STATUS['SoilGrids'] = 'siap'
     except Exception as e: STATUS['SoilGrids'] = 'gagal: ' + repr(e)[:150]; log('SUMBER GAGAL (dilewati): SoilGrids', repr(e)[:200])
