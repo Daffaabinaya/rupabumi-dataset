@@ -60,7 +60,7 @@ jobs:
         if: steps.cek.outputs.selesai == '0'
         run: |
           set +e
-          timeout 300m python -u jalankan_paralel.py persiapan
+          timeout 320m python -u jalankan_paralel.py persiapan
           echo "kode keluar: $?"
       - name: Unggah hasil dan cache
         if: always() && steps.cek.outputs.selesai == '0'
@@ -68,9 +68,9 @@ jobs:
           rclone move "$OUT_LOKAL" "$REMOTE" --exclude "SELESAI*.txt" --exclude "_cache_*/**" --exclude "_SELESAI_ACTIONS.txt" --transfers 4 --tpslimit 8
           rclone copy "$OUT_LOKAL" "$REMOTE" --include "SELESAI*.txt" --tpslimit 8
           rclone copy "$OUT_LOKAL/_cache_overture" "$REMOTE/_cache_overture" --transfers 4 || true
-          rclone copy "$OUT_LOKAL/_cache_fase2" "$REMOTE/_cache_fase2" --transfers 4 || true
-          rclone copy "$OUT_LOKAL/_cache_fase3" "$REMOTE/_cache_fase3" --transfers 4 || true
-          rclone copy "$OUT_LOKAL/_cache_fase4" "$REMOTE/_cache_fase4" --transfers 4 || true
+          rclone copy /home/runner/cache/fase2 "$REMOTE/_cache_fase2" --transfers 4 || true
+          rclone copy /home/runner/cache/fase3 "$REMOTE/_cache_fase3" --transfers 4 || true
+          rclone copy /home/runner/cache/fase4 "$REMOTE/_cache_fase4" --transfers 4 || true
 
   provinsi:
     needs: persiapan
