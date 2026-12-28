@@ -6,6 +6,7 @@
 import os, re, gc, io, glob, json, math, time, shutil, zipfile, datetime, traceback, warnings, urllib.request, urllib.parse
 import numpy as np, pandas as pd, geopandas as gpd, shapely, pyogrio, rasterio
 from rasterio.warp import reproject
+import rasterio.warp, rasterio.coords
 from rasterio.enums import Resampling
 from rasterio.transform import from_origin
 import rupabumi_dataset as r
@@ -18,7 +19,7 @@ UA = {'User-Agent': 'rupabumi-dataset/1.0 (python-urllib)'}
 BOX = [94.5, -11.5, 141.5, 6.5]
 LABEL4 = 'Data sumber terbuka yang dipotong dan dirangkum Rupabumi, untuk referensi, bukan data resmi.'
 STATUS = {}
-os.environ.update(CPL_VSIL_CURL_ALLOWED_EXTENSIONS='.tif,.tiff,.vrt,.ovr,.TIF,.nc', GDAL_HTTP_MAX_RETRY='5', GDAL_HTTP_RETRY_DELAY='3',
+os.environ.update(CPL_VSIL_CURL_ALLOWED_EXTENSIONS='.tif,.tiff,.vrt,.ovr,.TIF,.nc,.geojson,.json', GDAL_HTTP_MAX_RETRY='5', GDAL_HTTP_RETRY_DELAY='3',
                   GDAL_DISABLE_READDIR_ON_OPEN='EMPTY_DIR', VSI_CACHE='TRUE', GDAL_HTTP_TIMEOUT='180', AWS_NO_SIGN_REQUEST='YES')
 
 f3.SUMBER.update({
@@ -107,8 +108,10 @@ def pc_cari(col, bbox, dt=None, limit=500):
         url = nx[0]['href']; body = nx[0].get('body', body)
     return out
 def pc_href(feat, key):
-    col = feat['collection']; h = feat['assets'][key]['href']
-    return '/vsicurl/' + h + ('&' if '?' in h else '?') + pc_token(col)
+    h = feat['assets'][key]['href']
+    try: return '/vsicurl/' + ambil_json(f'{PC}/sas/v1/sign?href=' + urllib.parse.quote(h, safe=''))['href']
+    except Exception:
+        col = feat['collection']; return '/vsicurl/' + h + ('&' if '?' in h else '?') + pc_token(col)
 
 # ---------------- mosaik ke grid WGS84 ----------------
 def grid_wilayah(poly, res, pad=0.0):
@@ -173,7 +176,7 @@ def ghsl():
             for i, a in enumerate(arrs): o.write(np.where(np.isfinite(a), a, -9999).astype('float32'), i + 1); o.set_band_description(i + 1, desc[i])
         log('   GHSL', key, len(arrs), 'epoch')
 
-TC = 'https://thredds.northwestknowledge.net/thredds'
+TC = 'https://www.reacchpna.org/thredds'
 TC_VAR = [('tmax', 'suhu_maksimum_C'), ('tmin', 'suhu_minimum_C'), ('vpd', 'defisit_tekanan_uap_kPa'), ('aet', 'evapotranspirasi_aktual_mm'),
           ('pet', 'evapotranspirasi_potensial_mm'), ('def', 'defisit_air_iklim_mm'), ('soil', 'kelembaban_tanah_mm'), ('srad', 'radiasi_matahari_Wm2')]
 def terraclimate():
@@ -181,17 +184,20 @@ def terraclimate():
     for v, _ in TC_VAR:
         out = P(d, f'{v}.nc')
         if os.path.exists(out): continue
-        q = f'{TC}/ncss/TERRACLIMATE_ALL/summaries/TerraClimate19912020_{v}.nc?var={v}&north={BOX[3]}&west={BOX[0]}&east={BOX[2]}&south={BOX[1]}&horizStride=1&accept=netcdf'
+        q = f'{TC}/ncss/grid/TERRACLIMATE_ALL/summaries/TerraClimate19912020_{v}.nc?var={v}&north={BOX[3]}&west={BOX[0]}&east={BOX[2]}&south={BOX[1]}&horizStride=1&accept=netcdf'
         try: unduh(q, out)
         except Exception:
             unduh(f'{TC}/fileServer/TERRACLIMATE_ALL/summaries/TerraClimate19912020_{v}.nc', out)
 
-def modis_tahunan(col, aset, tahun, out, skala, ofs=0, valid=(-2000, 10000), res=0.0083333333):
+def modis_tahunan(col, aset, tahun, out, skala, ofs=0, valid=(-2000, 10000), res=0.0083333333, cuplik=1):
     """Rata-rata tahunan satu aset MODIS se-Indonesia dari Planetary Computer (diproyeksikan ke WGS84 ~1 km)."""
     if os.path.exists(out): return
     G = f3.Grid(from_origin(BOX[0], BOX[3], res, res), (int((BOX[3] - BOX[1]) / res), int((BOX[2] - BOX[0]) / res)))
     feats = pc_cari(col, BOX, f'{tahun}-01-01/{tahun}-12-31')
     if not feats: raise IOError(f'tidak ada item {col} {tahun}')
+    if cuplik > 1:  # ambil sebagian tanggal saja agar hemat waktu
+        tgl = sorted({f['properties'].get('start_datetime') or f['properties'].get('datetime') for f in feats})[::cuplik]
+        feats = [f for f in feats if (f['properties'].get('start_datetime') or f['properties'].get('datetime')) in set(tgl)]
     jum = np.zeros(G.shape, 'float64'); n = np.zeros(G.shape, 'uint16')
     for ft in feats:
         try:
@@ -200,20 +206,22 @@ def modis_tahunan(col, aset, tahun, out, skala, ofs=0, valid=(-2000, 10000), res
                 reproject(rasterio.band(s, 1), tmp, src_transform=s.transform, src_crs=s.crs, src_nodata=s.nodata, dst_transform=G.tr, dst_crs='EPSG:4326', dst_nodata=np.nan, resampling=Resampling.nearest)
             ok = np.isfinite(tmp) & (tmp >= valid[0]) & (tmp <= valid[1]); jum[ok] += tmp[ok]; n[ok] += 1
         except Exception as e: log('   lewati', ft.get('id'), repr(e)[:80])
+    if n.max() == 0: raise IOError(f'{col} {tahun}: tidak ada piksel valid (semua ubin gagal dibaca)')
     a = np.where(n > 0, jum / np.maximum(n, 1) * skala + ofs, -9999).astype('float32')
     prof = dict(driver='GTiff', height=G.H, width=G.W, count=1, dtype='float32', crs='EPSG:4326', transform=G.tr, nodata=-9999, compress='deflate', predictor=3, tiled=True)
     with rasterio.open(out, 'w', **prof) as o: o.write(a, 1); o.set_band_description(1, str(tahun))
 def ndvi_modis():
     d = P(F4, 'ndvi'); os.makedirs(d, exist_ok=True)
-    for y in range(2001, datetime.date.today().year):
-        modis_tahunan('modis-13A3-061', '1_km_monthly_NDVI', y, P(d, f'ndvi_{y}.tif'), 0.0001)
+    akhir = datetime.date.today().year - 1
+    for y in sorted(set(list(range(2001, akhir, 5)) + [akhir])):
+        modis_tahunan('modis-13A1-061', '500m_16_days_NDVI', y, P(d, f'ndvi_{y}.tif'), 0.0001, cuplik=4)
 def lst_modis():
     d = P(F4, 'lst'); os.makedirs(d, exist_ok=True); y = datetime.date.today().year - 1
     modis_tahunan('modis-11A2-061', 'LST_Day_1km', y, P(d, f'lst_siang_{y}.tif'), 0.02, -273.15, valid=(7500, 65535))
     modis_tahunan('modis-11A2-061', 'LST_Night_1km', y, P(d, f'lst_malam_{y}.tif'), 0.02, -273.15, valid=(7500, 65535))
 
 FL = 'https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/CEMS-GLOFAS/flood_hazard'
-RP4 = [20, 200, 500]
+RP4 = [10, 20, 50, 100, 200, 500]
 def banjir_rp():
     for rp in RP4:
         d = P(F4, f'banjir_rp{rp}'); os.makedirs(d, exist_ok=True)
@@ -296,15 +304,15 @@ def sawit():
         key = f.get('key', ''); url = f.get('links', {}).get('self') or f.get('links', {}).get('download')
         if not key.lower().endswith('.zip') or 'oil' not in key.lower(): continue
         z = unduh(url, P(d, key))
-        with zipfile.ZipFile(z) as zz:
-            for n in zz.namelist():
-                if not n.lower().endswith('.tif'): continue
-                zz.extract(n, d)
+        with zipfile.ZipFile(z) as zz: zz.extractall(P(d, '_x'))
         os.remove(z)
+        for z2 in glob.glob(P(d, '_x', '**', '*.zip'), recursive=True):
+            with zipfile.ZipFile(z2) as zz: zz.extractall(os.path.dirname(z2))
+            os.remove(z2)
     ts = []
     for f in glob.glob(P(d, '**', '*.tif'), recursive=True):
         try:
-            with rasterio.open(f) as s: bb = s.bounds
+            with rasterio.open(f) as s: bb = rasterio.coords.BoundingBox(*rasterio.warp.transform_bounds(s.crs or 'EPSG:4326', 'EPSG:4326', *s.bounds))
             if bb.left > BOX[2] or bb.right < BOX[0] or bb.bottom > BOX[3] or bb.top < BOX[1]: os.remove(f)
             else: ts.append(f)
         except Exception: pass
@@ -328,16 +336,24 @@ def gebco():
     os.remove(z)
 def surya():
     d = P(F4, 'surya'); os.makedirs(d, exist_ok=True)
-    if glob.glob(P(d, '*.tif')): return
-    for nm in ['Indonesia_GISdata_LTAy_YearlyMonthlyTotals_GlobalSolarAtlas-v2_GEOTIFF.zip', 'Indonesia_GISdata_LTAy_AvgDailyTotals_GlobalSolarAtlas-v2_GEOTIFF.zip']:
-        try:
-            z = unduh(f'https://api.globalsolaratlas.info/download/Indonesia/{nm}', P(d, nm)); break
-        except Exception: z = None
-    if not z: raise IOError('unduhan Global Solar Atlas tidak tersedia')
-    with zipfile.ZipFile(z) as zz:
-        for n in zz.namelist():
-            if n.lower().endswith('.tif'): open(P(d, os.path.basename(n)), 'wb').write(zz.read(n))
-    os.remove(z)
+    if os.path.exists(P(d, 'SIAP')): return
+    n = 0
+    for var in ['PVOUT', 'GHI']:
+        nm = f'World_{var}_GISdata_LTAy_AvgDailyTotals_GlobalSolarAtlas-v2_GEOTIFF.zip'
+        try: z = unduh(f'https://api.globalsolaratlas.info/download/World/{nm}', P(d, '_' + nm))
+        except Exception as e: log('   GSA lewati', var, repr(e)[:80]); continue
+        with zipfile.ZipFile(z) as zz: tifs = [t for t in zz.namelist() if t.lower().endswith('.tif')]
+        for t in tifs[:1]:
+            with rasterio.open(f'/vsizip/{z}/{t}') as s2:
+                w = rasterio.windows.from_bounds(*BOX, transform=s2.transform).round_offsets().round_lengths()
+                a = s2.read(1, window=w, boundless=True, fill_value=s2.nodata if s2.nodata is not None else -9999).astype('float32'); tr = s2.window_transform(w); nd = s2.nodata
+            if nd is not None: a[a == nd] = -9999
+            prof = dict(driver='GTiff', height=a.shape[0], width=a.shape[1], count=1, dtype='float32', crs='EPSG:4326', transform=tr, nodata=-9999, compress='deflate', predictor=3, tiled=True)
+            with rasterio.open(P(d, f'{var.lower()}_kwh_per_hari.tif'), 'w', **prof) as o: o.write(a, 1)
+            n += 1
+        os.remove(z)
+    if n == 0: raise IOError('unduhan Global Solar Atlas tidak tersedia')
+    open(P(d, 'SIAP'), 'w').write(str(n))
 GWA_LAYER = [('wind-speed', 10), ('wind-speed', 50), ('wind-speed', 100), ('wind-speed', 150), ('wind-speed', 200), ('power-density', 100), ('capacity-factor_IEC2', None)]
 def angin():
     d = P(F4, 'angin'); os.makedirs(d, exist_ok=True); n = 0
@@ -347,8 +363,9 @@ def angin():
         except Exception as e: log('   GWA lewati', lay, h, repr(e)[:80])
     if n == 0: raise IOError('Global Wind Atlas tidak bisa diunduh')
 def waktu_tempuh():
-    d = P(F4, 'waktu_tempuh'); os.makedirs(d, exist_ok=True)
+    d = P(F4, 'waktu_tempuh')
     if os.path.exists(P(d, 'SIAP')): return
+    shutil.rmtree(d, ignore_errors=True); os.makedirs(d, exist_ok=True)
     j = ambil_json('https://api.figshare.com/v2/articles/7638134/files?page_size=100')
     pilih = {'travel_time_to_cities_9.tif': 'kota_50rb_100rb', 'travel_time_to_cities_8.tif': 'kota_100rb_200rb', 'travel_time_to_cities_6.tif': 'kota_500rb_1jt',
              'travel_time_to_cities_4.tif': 'kota_1jt_5jt', 'travel_time_to_ports_5.tif': 'pelabuhan_kecil', 'travel_time_to_ports_3.tif': 'pelabuhan_sedang', 'travel_time_to_ports_1.tif': 'pelabuhan_besar'}
@@ -359,14 +376,15 @@ def waktu_tempuh():
             try:
                 with rasterio.open(src) as s:
                     w = rasterio.windows.from_bounds(*BOX, transform=s.transform).round_offsets().round_lengths()
-                    a = s.read(1, window=w); prof = s.profile.copy(); prof.update(height=a.shape[0], width=a.shape[1], transform=s.window_transform(w), compress='deflate', driver='GTiff', tiled=True)
+                    a = s.read(1, window=w); prof = s.profile.copy(); prof.update(height=a.shape[0], width=a.shape[1], transform=s.window_transform(w), compress='deflate', driver='GTiff', tiled=True, blockxsize=256, blockysize=256)
             except Exception:
                 tf = unduh(f['download_url'], P(d, '_' + f['name']))
                 with rasterio.open(tf) as s:
                     w = rasterio.windows.from_bounds(*BOX, transform=s.transform).round_offsets().round_lengths()
-                    a = s.read(1, window=w); prof = s.profile.copy(); prof.update(height=a.shape[0], width=a.shape[1], transform=s.window_transform(w), compress='deflate', driver='GTiff', tiled=True)
+                    a = s.read(1, window=w); prof = s.profile.copy(); prof.update(height=a.shape[0], width=a.shape[1], transform=s.window_transform(w), compress='deflate', driver='GTiff', tiled=True, blockxsize=256, blockysize=256)
                 os.remove(tf)
-            with rasterio.open(P(d, pilih[f['name']] + '.tif'), 'w', **prof) as o: o.write(a, 1)
+            with rasterio.open(P(d, '_tmp.tif'), 'w', **prof) as o: o.write(a, 1)
+            os.replace(P(d, '_tmp.tif'), P(d, pilih[f['name']] + '.tif'))
             n += 1
     if n == 0: raise IOError('file waktu tempuh tidak ditemukan')
     open(P(d, 'SIAP'), 'w').write(str(n))
@@ -376,7 +394,7 @@ def siapkan_fase4():
                    ('Sawit', sawit), ('Tambang', tambang), ('GEBCO', gebco), ('Surya', surya), ('Angin', angin), ('Waktu tempuh', waktu_tempuh),
                    ('LST MODIS', lst_modis), ('NDVI MODIS', ndvi_modis)]:
         siap(nm, fn)
-    for nm, fn in [('Esri LULC', lambda: pc_cari('io-lulc-annual-v02', [110, -8, 110.1, -7.9], '2023')),
+    for nm, fn in [('Esri LULC', lambda: pc_cari('io-lulc-annual-v02', [110, -8, 110.1, -7.9], '2023-01-01/2023-12-31')),
                    ('Kanopi Meta', lambda: rasterio.open('/vsicurl/https://dataforgood-fb-data.s3.amazonaws.com/forests/v1/alsgedi_global_v6_float/tiles.geojson').close() if False else gpd.read_file('/vsicurl/https://dataforgood-fb-data.s3.amazonaws.com/forests/v1/alsgedi_global_v6_float/tiles.geojson', rows=1)),
                    ('Biomassa CCI', lambda: daftar_tautan(CCI, r'href="([^"]+\.tif)"')[:1] or (_ for _ in ()).throw(IOError('daftar CCI kosong')))]:
         siap(nm, fn)
@@ -408,7 +426,7 @@ def ringkas(stat, tema, arr, M, G, satuan, desc=None, cara='rata'):
 def p4_lulc(D, W, stat):
     G, res = grid_hemat(D.poly, RES10); M = M_untuk(D.poly, G); arrs, desc, rows = [], [], []
     for y in range(2017, 2024):
-        feats = pc_cari('io-lulc-annual-v02', D.poly.bounds, str(y))
+        feats = pc_cari('io-lulc-annual-v02', D.poly.bounds, f'{y}-01-01/{y}-12-31')
         a, n = mosaik([pc_href(f, 'data') for f in feats], G, 'near', dtype='uint8')
         if n == 0: continue
         arrs.append(a); desc.append(str(y))
@@ -637,9 +655,19 @@ def p4_pesisir_energi_akses(D, W, stat):
                   {'gsa': 'Global Solar Atlas 2.0 (Solargis, World Bank, ESMAP).', 'gwa': 'Global Wind Atlas 3 (DTU, World Bank, ESMAP).', 'tt': 'Nelson dkk. (2019).'}[src[0]], G=G, M=M, presisi=2)
             ringkas(stat, f'{judul} {nm}', a, M, G, '')
 
+def sumber_siap():
+    return sorted(k for k, v in STATUS.items() if v == 'siap')
+def perlu_ulang4(dst):
+    """True bila wilayah belum diproses fase 4, atau ada sumber nasional yang baru siap sejak terakhir diproses."""
+    f = P(dst, 'SELESAI_FASE4.txt')
+    if not os.path.exists(f): return True
+    lama = set()
+    for l in open(f, encoding='utf-8'):
+        if l.startswith('sumber_siap: '): lama = set(json.loads(l[len('sumber_siap: '):]))
+    return not set(sumber_siap()) <= lama
 def olah4_wilayah(poly, slug_, rel, nama, shp=False):
     dst = P(CFG['OUT'], rel)
-    if os.path.exists(P(dst, 'SELESAI_FASE4.txt')): log('lewati fase 4 (sudah)', nama); return
+    if not perlu_ulang4(dst): log('lewati fase 4 (sudah)', nama); return
     t0 = time.time(); log('fase 4 mulai', nama)
     od = P(CFG['WORK'], 'f4out', slug_); shutil.rmtree(od, ignore_errors=True)
     D = type('D4', (), {})(); D.poly = shapely.make_valid(poly); D.slug = slug_; D.shp = shp; D.prod = prod = f3.Produk()
@@ -654,7 +682,8 @@ def olah4_wilayah(poly, slug_, rel, nama, shp=False):
         if str(v).startswith('gagal'): prod.lewati(k, 'sumber nasional gagal diunduh pada putaran ini')
     if stat: W.csv('statistik_fase4', 'statistik_fase4_wilayah', pd.DataFrame(stat), 'Ringkasan nilai tema fase 4 untuk wilayah ini', 'Rata-rata, minimum, maksimum, atau jumlah nilai sel di dalam wilayah.', sorted({k for p in prod.daftar for k in p['src']}))
     z = f3.kemas3(od, dst, nama, f'rupabumi_{slug_}', prod, grup_daftar=GRUP4, kepala='DATA TAMBAHAN (FASE 4)', label=LABEL4, sisip='f4_')
-    open(P(dst, 'SELESAI_FASE4.txt'), 'w').write(f'{datetime.datetime.now().isoformat()}\n' + '\n'.join(z) + '\n' + '\n'.join(f'dilewati: {t} - {a}' for t, a in prod.dilewati) + '\n')
+    open(P(dst, 'SELESAI_FASE4.txt'), 'w').write(f'{datetime.datetime.now().isoformat()}\n' + '\n'.join(z) + '\n' + '\n'.join(f'dilewati: {t} - {a}' for t, a in prod.dilewati) + '\n'
+                                                 + 'sumber_siap: ' + json.dumps(sumber_siap()) + '\n')
     shutil.rmtree(od, ignore_errors=True); gc.collect()
     log(f'fase 4 selesai {nama}: {len(z)} zip, {time.time() - t0:.0f} dtk')
 def jalankan_fase4(provinsi='semua', kabkota=None):
@@ -667,7 +696,7 @@ def jalankan_fase4(provinsi='semua', kabkota=None):
         if kabkota: ks = ks[ks.slug.isin(kabkota)]
         for _, k in ks.iterrows():
             rel = P('paket', 'kabkota', p.slug, k.slug); d = P(CFG['OUT'], rel)
-            if os.path.exists(P(d, 'SELESAI_FASE4.txt')) or not os.path.exists(P(d, 'SELESAI_FASE3.txt')): continue
+            if not perlu_ulang4(d) or not os.path.exists(P(d, 'SELESAI_FASE3.txt')): continue
             try: olah4_wilayah(k.geometry, k.slug, rel, f'{k.nama}, {p.nama}', shp=p.kode_prov in CFG['SHP_PROV'])
             except Exception as e: log('GAGAL fase 4', k.nama, repr(e)[:300]); gagal.append(k.nama); traceback.print_exc()
     log('FASE 4 SELESAI. Gagal:', gagal if gagal else 'tidak ada'); return gagal

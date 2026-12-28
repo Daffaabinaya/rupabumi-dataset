@@ -225,21 +225,36 @@ def olah_folder(folder, kerja):
 
 # ---------------- penjalan dengan rclone (GitHub Actions) ----------------
 def rc(*a, cek=True):
-    return subprocess.run(['rclone', *a], check=cek, capture_output=True, text=True).stdout
+    r_ = subprocess.run(['rclone', *a], capture_output=True, text=True)
+    if r_.returncode != 0:
+        log('rclone gagal:', ' '.join(a[:2]), r_.stderr.strip()[-300:])
+        if cek: raise RuntimeError('rclone ' + a[0] + ' gagal')
+    return r_.stdout
 
-def folder_siap(remote, kode, penanda='SELESAI_FASE4.txt'):
-    """Folder wilayah (kab/kota dan provinsi) dengan kode provinsi ini yang sudah selesai fase 4 tapi belum tahap 5."""
+def waktu_penanda(remote, folder, induk='SELESAI_FASE4.txt'):
+    """Waktu ubah penanda induk dan SELESAI_TAHAP5.txt di satu folder (teks, atau None)."""
+    w = {}
+    for baris in rc('lsf', '--files-only', '--format', 'tp', '--separator', '|', f'{remote}/{folder}', cek=False).splitlines():
+        if '|' not in baris: continue
+        t, nm = baris.split('|', 1)
+        if nm in (induk, 'SELESAI_TAHAP5.txt'): w[nm] = t
+    return w.get(induk), w.get('SELESAI_TAHAP5.txt')
+
+def folder_siap(remote, kode):
+    """Folder kab/kota dengan kode provinsi ini yang sudah selesai fase 4 dan belum diproses tahap 5 sejak fase 4 terakhir."""
     out = []
-    for jenis in ['kabkota', 'provinsi']:
-        for f in rc('lsf', '-R', f'{remote}/paket/{jenis}', '--include', f'{kode}_*/**SELESAI*.txt', '--include', f'{kode}_*/SELESAI*.txt', cek=False).split():
-            if f.endswith(penanda):
-                d = os.path.dirname(f); sudah = f'{d}/SELESAI_TAHAP5.txt'
-                out.append((f'paket/{jenis}/{d}', sudah))
-    sudah = set()
-    for jenis in ['kabkota', 'provinsi']:
-        for f in rc('lsf', '-R', f'{remote}/paket/{jenis}', '--include', f'{kode}_*/**SELESAI_TAHAP5.txt', '--include', f'{kode}_*/SELESAI_TAHAP5.txt', cek=False).split():
-            sudah.add(f'paket/{jenis}/{os.path.dirname(f)}')
-    return [d for d, _ in out if d not in sudah]
+    prov = [d.rstrip('/') for d in rc('lsf', '--dirs-only', f'{remote}/paket/kabkota', cek=False).split('\n') if d.startswith(f'{kode}_')]
+    for pv in prov:
+        for kb in [d.rstrip('/') for d in rc('lsf', '--dirs-only', f'{remote}/paket/kabkota/{pv}', cek=False).split('\n') if d.strip()]:
+            rel = f'paket/kabkota/{pv}/{kb}'
+            f4, t5 = waktu_penanda(remote, rel)
+            if f4 and (not t5 or t5 < f4): out.append(rel)
+    for pv in [d.rstrip('/') for d in rc('lsf', '--dirs-only', f'{remote}/paket/provinsi', cek=False).split('\n') if d.startswith(f'{kode}_')]:
+        rel = f'paket/provinsi/{pv}'
+        f2, t5 = waktu_penanda(remote, rel, 'SELESAI_FASE2.txt')
+        if f2 and (not t5 or t5 < f2): out.append(rel)
+    log(f'tahap 5 {kode}: {len(prov)} folder provinsi, {len(out)} folder siap')
+    return out
 
 def jalankan_tahap5(kode, remote, kerja='/home/runner/t5'):
     if kode == 'nasional':
