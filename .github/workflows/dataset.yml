@@ -1,6 +1,11 @@
 name: dataset-rupabumi
 on:
   workflow_dispatch:
+    inputs:
+      kode:
+        description: 'Satu kode provinsi untuk uji, misal 31 (kosongkan untuk semua provinsi)'
+        required: false
+        default: ''
   schedule:
     - cron: '7 */6 * * *'
 concurrency:
@@ -76,7 +81,7 @@ jobs:
       fail-fast: false
       max-parallel: 16
       matrix:
-        kode: ['11','12','13','14','15','16','17','18','19','21','31','32','33','34','35','36','51','52','53','61','62','63','64','65','71','72','73','74','75','76','81','82','91','92','93','94','95','96']
+        kode: ${{ fromJSON(inputs.kode != '' && format('["{0}"]', inputs.kode) || '["11","12","13","14","15","16","17","18","19","21","31","32","33","34","35","36","51","52","53","61","62","63","64","65","71","72","73","74","75","76","81","82","91","92","93","94","95","96"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Siapkan rclone
