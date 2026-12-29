@@ -232,22 +232,23 @@ def rc(*a, cek=True):
     return r_.stdout
 
 def waktu_penanda(remote, folder, induk='SELESAI_FASE4.txt'):
-    """Waktu ubah penanda induk dan SELESAI_TAHAP5.txt di satu folder (teks, atau None)."""
-    w = {}
+    """Waktu ubah penanda induk (satu nama atau beberapa; diambil yang terbaru) dan SELESAI_TAHAP5.txt di satu folder (teks, atau None)."""
+    induk = (induk,) if isinstance(induk, str) else tuple(induk); w = {}
     for baris in rc('lsf', '--files-only', '--format', 'tp', '--separator', '|', f'{remote}/{folder}', cek=False).splitlines():
         if '|' not in baris: continue
         t, nm = baris.split('|', 1)
-        if nm in (induk, 'SELESAI_TAHAP5.txt'): w[nm] = t
-    return w.get(induk), w.get('SELESAI_TAHAP5.txt')
+        if nm in induk + ('SELESAI_TAHAP5.txt',): w[nm] = t
+    ada = [w[n] for n in induk if n in w]
+    return (max(ada) if ada else None), w.get('SELESAI_TAHAP5.txt')
 
 def folder_siap(remote, kode):
-    """Folder kab/kota dengan kode provinsi ini yang sudah selesai fase 4 dan belum diproses tahap 5 sejak fase 4 terakhir."""
+    """Folder kab/kota dengan kode provinsi ini yang sudah selesai fase 4 atau 3B dan belum diproses tahap 5 sejak penanda terbaru."""
     out = []
     prov = [d.rstrip('/') for d in rc('lsf', '--dirs-only', f'{remote}/paket/kabkota', cek=False).split('\n') if d.startswith(f'{kode}_')]
     for pv in prov:
         for kb in [d.rstrip('/') for d in rc('lsf', '--dirs-only', f'{remote}/paket/kabkota/{pv}', cek=False).split('\n') if d.strip()]:
             rel = f'paket/kabkota/{pv}/{kb}'
-            f4, t5 = waktu_penanda(remote, rel)
+            f4, t5 = waktu_penanda(remote, rel, ('SELESAI_FASE4.txt', 'SELESAI_FASE3B.txt'))
             if f4 and (not t5 or t5 < f4): out.append(rel)
     for pv in [d.rstrip('/') for d in rc('lsf', '--dirs-only', f'{remote}/paket/provinsi', cek=False).split('\n') if d.startswith(f'{kode}_')]:
         rel = f'paket/provinsi/{pv}'

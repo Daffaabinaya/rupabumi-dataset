@@ -1,6 +1,6 @@
 """Rupabumi: penjalan GitHub Actions paralel.
 python jalankan_paralel.py persiapan  -> cache Overture, paket nasional/global, cache fase 2, 3 dan 4 (diunggah untuk job provinsi)
-python jalankan_paralel.py 63         -> semua fase untuk satu provinsi (kode BPS): fase 1, fase 2, fase 3, fase 4
+python jalankan_paralel.py 63         -> semua fase untuk satu provinsi (kode BPS): fase 1, fase 2, fase 3, fase 4, fase 3B
 Tidak menulis nama atau email siapa pun ke file."""
 import os, sys, shutil
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -41,4 +41,9 @@ else:
         import rupabumi_fase4 as f4
         gagal4 = f4.jalankan_fase4([kode])
     else: r.log(f'PROVINSI {kode}: fase 4 ditunda (sumber sedang diperbaiki atau cache belum ada)')
+    gagal3b = '-'
+    if os.environ.get('FASE3B', '1') == '1':
+        import rupabumi_fase3b as f3b
+        gagal3b = f3b.jalankan_fase3b([kode])
+    r.log(f'PROVINSI {kode} SELESAI. Fase 3B gagal: {gagal3b or "-"}.')
     r.log(f'PROVINSI {kode} SELESAI. Gagal fase 1: {gagal1 or "-"}; fase 2: {gagal2 or "-"}; fase 3: {gagal3 or "-"}; fase 4: {gagal4 or "-"}')
