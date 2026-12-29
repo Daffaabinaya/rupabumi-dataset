@@ -176,22 +176,29 @@ def ghsl():
             for i, a in enumerate(arrs): o.write(np.where(np.isfinite(a), a, -9999).astype('float32'), i + 1); o.set_band_description(i + 1, desc[i])
         log('   GHSL', key, len(arrs), 'epoch')
 
-TC = 'https://www.reacchpna.org/thredds'
 TC_VAR = [('tmax', 'suhu_maksimum_C'), ('tmin', 'suhu_minimum_C'), ('vpd', 'defisit_tekanan_uap_kPa'), ('aet', 'evapotranspirasi_aktual_mm'),
           ('pet', 'evapotranspirasi_potensial_mm'), ('def', 'defisit_air_iklim_mm'), ('soil', 'kelembaban_tanah_mm'), ('srad', 'radiasi_matahari_Wm2')]
 def terraclimate():
     d = P(F4, 'terraclimate'); os.makedirs(d, exist_ok=True)
+    hosts = ['https://www.reacchpna.org/thredds', 'http://thredds.northwestknowledge.net:8080/thredds', 'https://thredds.northwestknowledge.net/thredds']
     for v, _ in TC_VAR:
         out = P(d, f'{v}.nc')
         if os.path.exists(out): continue
-        q = f'{TC}/ncss/grid/TERRACLIMATE_ALL/summaries/TerraClimate19912020_{v}.nc?var={v}&north={BOX[3]}&west={BOX[0]}&east={BOX[2]}&south={BOX[1]}&horizStride=1&accept=netcdf'
-        try: unduh(q, out)
-        except Exception:
-            unduh(f'{TC}/fileServer/TERRACLIMATE_ALL/summaries/TerraClimate19912020_{v}.nc', out)
+        nm = f'TERRACLIMATE_ALL/summaries/TerraClimate19912020_{v}.nc'
+        sub = f'?var={v}&north={BOX[3]}&west={BOX[0]}&east={BOX[2]}&south={BOX[1]}&horizStride=1&accept=netcdf'
+        calon = [f'{h}/ncss/{nm}{sub}' for h in hosts] + [f'{h}/ncss/grid/{nm}{sub}' for h in hosts] + [f'{h}/fileServer/{nm}' for h in hosts]
+        err = None
+        for u in calon:
+            try: unduh(u, out); err = None; break
+            except Exception as e: err = e
+        if err: raise IOError(f'TerraClimate {v} gagal dari semua alamat: {err!r}'[:200])
 
 def modis_tahunan(col, aset, tahun, out, skala, ofs=0, valid=(-2000, 10000), res=0.0083333333, cuplik=1):
     """Rata-rata tahunan satu aset MODIS se-Indonesia dari Planetary Computer (diproyeksikan ke WGS84 ~1 km)."""
-    if os.path.exists(out): return
+    if os.path.exists(out):
+        with rasterio.open(out) as s0: kosong = not np.any(s0.read(1, out_shape=(1, 200, 400)) > -9999)
+        if not kosong: return
+        os.remove(out); log('   berkas lama kosong, diulang:', os.path.basename(out))
     G = f3.Grid(from_origin(BOX[0], BOX[3], res, res), (int((BOX[3] - BOX[1]) / res), int((BOX[2] - BOX[0]) / res)))
     feats = pc_cari(col, BOX, f'{tahun}-01-01/{tahun}-12-31')
     if not feats: raise IOError(f'tidak ada item {col} {tahun}')
@@ -409,7 +416,7 @@ def muat_status():
 RES10 = 0.0000898315   # ~10 m
 IO_LEG = [(1, 'Air', '#419bdf'), (2, 'Pohon', '#397d49'), (4, 'Vegetasi tergenang', '#7a87c6'), (5, 'Tanaman pertanian', '#e49635'), (7, 'Terbangun', '#c4281b'),
           (8, 'Lahan terbuka', '#a59b8f'), (9, 'Salju/es', '#a8ebff'), (10, 'Awan', '#616161'), (11, 'Padang rumput/semak', '#e3e2c3')]
-def grid_hemat(poly, res, maks=4.0e8):
+def grid_hemat(poly, res, maks=1.0e8):
     G = grid_wilayah(poly, res)
     while G.H * G.W > maks: res *= 2; G = grid_wilayah(poly, res)
     return G, res
