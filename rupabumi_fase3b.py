@@ -1028,7 +1028,10 @@ def produk_kota(D, W):
     p = D.f('bangunan.gpkg'); lantai = None
     if p:
         try:
-            b = pyogrio.read_dataframe(p, columns=['luas_m2', 'tinggi_m'])
+            ada = set(pyogrio.read_info(p)['fields'])
+            b = pyogrio.read_dataframe(p, columns=[k for k in ('luas_m2', 'tinggi_m') if k in ada])
+            if 'tinggi_m' not in b.columns: b['tinggi_m'] = np.nan
+            if 'luas_m2' not in b.columns: b['luas_m2'] = shapely.area(b.to_crs(Gk.crs_m).geometry.values) if hasattr(Gk, 'crs_m') else 0.0
             c = shapely.centroid(b.geometry.values); x, y = shapely.get_x(c), shapely.get_y(c)
             lt = np.clip(np.round(b.tinggi_m.fillna(3.5).values / 3.5), 1, 60); lt[~np.isfinite(lt)] = 1
             lantai = jumlah_titik(Gk, x, y, b.luas_m2.fillna(0).values * lt).astype('float32')
@@ -1339,7 +1342,11 @@ def olah3b_wilayah(poly, slug_, rel, nama, shp=False):
     n = siapkan_masukan3b(rel, slug_, tmp); log('  masukan', n, 'zip')
     poly = shapely.make_valid(poly)
     lama = f3.MAX_SEL; f3.MAX_SEL = int(os.environ.get('F3B_MAX_SEL', '8000000'))      # batas sel grid fase 3B (memori runner GitHub)
-    try: D = f3.Dasar(tmp, poly, slug_)
+    try:
+        D = f3.Dasar(tmp, poly, slug_)
+        if getattr(D, 'poi', None) is not None:
+            for k in ('nama', 'kelompok', 'kategori', 'kategori_alt'):
+                if k not in D.poi.columns: D.poi[k] = None
     finally: f3.MAX_SEL = lama
     D.nama = nama; D.shp = shp; D.kelas = []; D.prod = prod = f3.Produk()
     W = f3.Penulis(od, D.G, D.M, prod)
