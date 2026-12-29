@@ -3,7 +3,7 @@
 #          dan ternak/perikanan, ringkasan komoditas, prioritas rehabilitasi, lahan cadangan, konflik penggunaan lahan.
 # Semua hasil berlabel "hasil olahan Rupabumi" (indikatif, bukan data resmi). Metode, bobot, dan rujukan ditulis di BACA_SAYA.
 # Tidak menulis nama atau email siapa pun ke file.
-import os, re, gc, glob, json, math, time, shutil, zipfile, datetime, subprocess, traceback, warnings
+import os, io, re, gc, glob, json, math, time, shutil, zipfile, datetime, subprocess, traceback, warnings
 import numpy as np, pandas as pd, geopandas as gpd, shapely, pyogrio, rasterio
 from scipy import ndimage as ndi
 import rupabumi_dataset as r
@@ -11,7 +11,7 @@ import rupabumi_fase3 as f3
 from rupabumi_fase3 import skor, kelas5, gabung, teks_bobot, skor_wc, jarak, rasterkan, jumlah_titik, ke_grid, kelas_faktor
 warnings.filterwarnings('ignore')
 P = os.path.join; CFG = r.CFG; log = r.log
-VERSI3B = 'AB'          # tahap yang sudah ada di kode; wilayah diulang bila penandanya belum memuat semua tahap ini
+VERSI3B = 'ABC'          # tahap yang sudah ada di kode; wilayah diulang bila penandanya belum memuat semua tahap ini
 REMOTE = os.environ.get('REMOTE', '')
 f3.SUMBER.setdefault('usgs', ('USGS ANSS ComCat (katalog gempa)', 'Domain publik', 'U.S. Geological Survey, Earthquake Hazards Program. ANSS Comprehensive Earthquake Catalog (ComCat).'))
 LABEL3B = 'Hasil olahan lanjutan Rupabumi, indikatif untuk referensi, bukan data resmi.'
@@ -28,6 +28,13 @@ GRUP3B = {
  'morfometri': 'Morfometri: geomorfon, kekasaran vektor, keterbukaan topografi, radiasi matahari potensial, TPI regional, morfometri sub-DAS, punggungan, kemiringan alur',
  'hidrologi_lanjutan': 'Hidrologi lanjutan: bilangan kurva SCS, limpasan, koefisien limpasan, debit puncak dan waktu konsentrasi sub-DAS, potensi air tanah, kondisi resapan, rawan genangan jalan, SPI',
  'hutan_lanjutan': 'Hutan lanjutan: hutan 2024, garis depan deforestasi, hotspot kehilangan hutan, hutan utuh, emisi karbon, koridor, laju deforestasi per kecamatan',
+ 'perubahan_lahan': 'Perubahan tutupan lahan Esri 2017-2023: matriks perubahan, ekspansi terbangun, alih fungsi, frekuensi perubahan, tutupan dominan, laju per kecamatan, proyeksi 2030',
+ 'jasa_ekosistem': 'Jasa ekosistem: penyedia pangan dan air, pengatur banjir dan iklim, habitat, rekreasi, pengendali erosi, daya dukung pangan per kecamatan',
+ 'permukiman_kota': 'Permukiman dan kota: tutupan bangunan, luas lantai, bangunan tinggi, indeks kekotaan, kemudahan jalan kaki, jarak ke ruang hijau, RTH dan pola kota per kecamatan, pulau panas kota',
+ 'akses_layanan': 'Akses layanan: waktu tempuh ke SD, SMP, SMA, puskesmas/klinik, rumah sakit, bank, kepadatan jalan dan simpang',
+ 'pesisir_energi': 'Pesisir dan energi: kemiringan pantai, rehabilitasi mangrove, wisata pantai, mikrohidro, PLTS atap dan lahan, PLTB angin, biomassa residu',
+ 'perencanaan': 'Perencanaan: fungsi kawasan SK Mentan, kesesuaian permukiman baru, industri, TPA, wisata alam, prioritas lokasi SD dan puskesmas baru',
+ 'statistik_skoring': 'Indeks pembangunan wilayah sederhana, peringkat kecamatan per tema, tipologi kecamatan (klaster)',
  'penduduk_lanjutan': 'Penduduk lanjutan: rasio jenis kelamin, proporsi kelompok umur, rasio ketergantungan proksi, penduduk di lereng curam, di dataran rendah pesisir, dan tanpa akses faskes, ringkasan per kecamatan',
 }
 
@@ -900,6 +907,423 @@ def produk_penduduk2(D, W):
               'Penjumlahan penduduk model HRSL per kecamatan: kepadatan, rasio jenis kelamin, proporsi kelompok umur, panjang jalan dan penduduk per km jalan.', ['hrsl', 'osm'], '',
               'Angka model, bukan hasil sensus/registrasi BPS dan Dukcapil.', shp=D.shp)
 
+# ================= TAHAP C =================
+try:
+    import rupabumi_fase4 as _f4      # mendaftarkan sumber fase 4 (Esri, MODIS, Global Solar/Wind Atlas, CCI) ke f3.SUMBER
+except Exception as _e: log('fase 3B: sumber fase 4 tidak terdaftar:', repr(_e)[:100])
+IO_NAMA = {1: 'Air', 2: 'Pohon', 4: 'Vegetasi tergenang', 5: 'Tanaman pertanian', 7: 'Terbangun', 8: 'Lahan terbuka', 9: 'Salju/es', 10: 'Awan', 11: 'Semak dan padang rumput'}
+def esri(D):
+    p = D.f('tutupan_lahan_esri_io_10m_2017_2023.tif')
+    if not p: return None, None
+    with rasterio.open(p) as s: n = s.count; ds = list(s.descriptions)
+    th = [int(d) if d and d.isdigit() else 2017 + i for i, d in enumerate(ds)]
+    return {t: np.nan_to_num(ke_grid(p, D.G, band=i + 1, rs='mode'), nan=0).astype('uint8') for i, t in enumerate(th)}, th
+def produk_perubahan_lahan(D, W):
+    G, M = D.G, D.M; E, th = esri(D)
+    if E is None: D.prod.lewati('Perubahan lahan Esri', 'paket tutupan lahan fase 4 belum ada'); return
+    a0, a1 = E[th[0]], E[th[-1]]; t0, t1 = th[0], th[-1]
+    kode = np.where(M & (a0 > 0) & (a1 > 0), a0.astype('int16') * 100 + a1, 0).astype('int16')
+    pas = sorted({int(x) for x in np.unique(kode[kode > 0])}); leg = []
+    pal = ['#1b9e77', '#d95f02', '#7570b3', '#e7298a', '#66a61e', '#e6ab02', '#a6761d', '#666666', '#1f78b4', '#b2df8a', '#fb9a99', '#fdbf6f', '#cab2d6', '#ffff99', '#8dd3c7', '#bebada', '#fb8072', '#80b1d3']
+    for i, k in enumerate(pas):
+        a, b = divmod(k, 100); leg.append((k, f'{IO_NAMA.get(a, a)} tetap' if a == b else f'{IO_NAMA.get(a, a)} ke {IO_NAMA.get(b, b)}', '#e0e0e0' if a == b else pal[i % len(pal)]))
+    W.tif('perubahan_lahan', f'olahan2_perubahan_tutupan_lahan_{t0}_{t1}', kode, 'int16', 0, f'Perubahan tutupan lahan {t0}-{t1} (kode dari-ke)', f'Kode = kelas {t0} x 100 + kelas {t1} (kelas Esri: 1 air, 2 pohon, 4 vegetasi tergenang, 5 pertanian, 7 terbangun, 8 terbuka, 11 semak/padang rumput).',
+          ['io'], 'Karra dkk. (2021); Pontius, R. G. dkk. 2004. Detecting important categorical land changes while accounting for persistence. Agriculture, Ecosystems and Environment 101: 251-268.', leg)
+    mat = pd.crosstab(pd.Series(a0[M]).map(IO_NAMA), pd.Series(a1[M]).map(IO_NAMA)) * G.ha
+    W.csv('perubahan_lahan', f'matriks_transisi_{t0}_{t1}_ha', mat.round(2).reset_index(), f'Matriks transisi tutupan lahan {t0}-{t1} (ha)', 'Baris = kelas awal, kolom = kelas akhir.', ['io'])
+    tb = np.zeros(G.shape, 'uint16')
+    for i in range(1, len(th)):
+        baru = (E[th[i]] == 7) & (E[th[i - 1]] != 7) & (tb == 0); tb[baru] = th[i]
+    tb[~M] = 0
+    W.tif('perubahan_lahan', 'olahan2_ekspansi_terbangun_per_tahun', tb, 'uint16', 0, f'Tahun pertama menjadi area terbangun ({th[1]}-{t1})', 'Tahun pertama sel berubah menjadi kelas terbangun dari kelas lain pada data Esri tahunan.', ['io'],
+          'Karra dkk. (2021).', [(t, str(t), c) for t, c in zip(th[1:], ['#fee5d9', '#fcbba1', '#fc9272', '#fb6a4a', '#de2d26', '#a50f15'])])
+    af = np.zeros(G.shape, 'uint8'); af[(a0 == 5) & (a1 == 7)] = 1; af[(a0 == 5) & np.isin(a1, [8, 11])] = 2; af[(a0 == 2) & (a1 == 5)] = 3; af[(a0 == 2) & (a1 == 7)] = 4; af[(a0 == 2) & np.isin(a1, [8, 11])] = 5; af[~M] = 0
+    W.tif('perubahan_lahan', f'olahan2_alih_fungsi_lahan_{t0}_{t1}', af, 'uint8', 0, f'Alih fungsi lahan pertanian dan hutan {t0}-{t1}', 'Dari pasangan kelas Esri tahun awal dan akhir.', ['io'], 'Karra dkk. (2021).',
+          [(1, 'Pertanian ke terbangun', '#e31a1c'), (2, 'Pertanian ke terbuka/semak', '#fdbf6f'), (3, 'Pohon ke pertanian', '#ff7f00'), (4, 'Pohon ke terbangun', '#6a3d9a'), (5, 'Pohon ke terbuka/semak', '#b15928')])
+    nub = sum((E[th[i]] != E[th[i - 1]]).astype('uint8') for i in range(1, len(th))); nub[~M] = 255
+    W.tif('perubahan_lahan', 'olahan2_frekuensi_perubahan_tutupan', nub, 'uint8', 255, f'Jumlah pergantian kelas tutupan lahan {t0}-{t1}', '0 = stabil; nilai tinggi bisa menandai lahan dinamis (rotasi tanaman, tambak, lahan basah) atau kesalahan klasifikasi.', ['io'], '')
+    st = np.stack([E[t] for t in th]); dom = np.zeros(G.shape, 'uint8'); best = np.zeros(G.shape, 'uint8')
+    for k in IO_NAMA:
+        c = (st == k).sum(axis=0).astype('uint8'); lb = c > best; dom[lb] = k; best[lb] = c[lb]
+    del st; dom[~M] = 0
+    W.tif('perubahan_lahan', f'olahan2_tutupan_lahan_dominan_{t0}_{t1}', dom, 'uint8', 0, f'Tutupan lahan paling sering {t0}-{t1} (modus)', 'Kelas yang paling sering muncul per sel selama periode; meredam salah klasifikasi tahunan.', ['io'], '', _f4.IO_LEG if '_f4' in globals() else None)
+    lab, kec = label_kecamatan(D)
+    if lab is not None:
+        nk = len(kec); g = kec[['nama', 'geometry']].copy()
+        for k, nm in [(7, 'terbangun'), (2, 'pohon'), (5, 'pertanian')]:
+            x0 = per_kec(lab, nk, a0 == k) * G.ha; x1 = per_kec(lab, nk, a1 == k) * G.ha
+            g[f'{nm}_{t0}_ha'] = x0.round(1); g[f'{nm}_{t1}_ha'] = x1.round(1); g[f'{nm}_ubah_persen'] = ((x1 - x0) / np.maximum(x0, 0.01) * 100).round(2)
+        W.vek('perubahan_lahan', 'olahan2_laju_perubahan_lahan_per_kecamatan', {'perubahan_kecamatan': g}, f'Luas dan persentase perubahan terbangun, pohon, pertanian per kecamatan {t0}-{t1}', 'Penjumlahan piksel Esri per kecamatan.', ['io', 'osm'], shp=D.shp)
+    # proyeksi terbangun 2030 (permintaan dari laju tahunan, alokasi berdasarkan potensi)
+    nb0 = (a0 == 7)[M].sum(); nb1 = (a1 == 7)[M].sum()
+    if nb1 > 0 and t1 > t0:
+        r_ = max(0.0, (nb1 / max(nb0, 1)) ** (1 / (t1 - t0)) - 1); target = int(round(nb1 * (1 + r_) ** (2030 - t1)))
+        tambah = max(0, target - nb1)
+        jb = jarak(a1 == 7, G); jj = jarak(rasterkan(D.jalan.geometry.values, G).astype(bool), G) if D.jalan is not None and len(D.jalan) else np.full(G.shape, 1e4, 'float32')
+        pot = -(jb / 500 + jj / 1000 + D.lereng_pct / 10)
+        boleh = M & ~np.isin(a1, [1, 4, 7]) & (D.lereng_pct < 25)
+        if tambah and boleh.any():
+            v = np.where(boleh, pot, -np.inf).ravel(); idx = np.argpartition(-v, min(tambah, boleh.sum()) - 1)[:min(tambah, boleh.sum())]
+            p30 = a1.copy(); p30.ravel()[idx] = 7
+        else: p30 = a1.copy()
+        p30[~M] = 0
+        W.tif('perubahan_lahan', 'olahan2_proyeksi_tutupan_lahan_2030', p30, 'uint8', 0, 'Proyeksi tutupan lahan 2030 (skenario tren terbangun)',
+              f'Permintaan luas terbangun 2030 dari laju pertumbuhan tahunan {t0}-{t1} ({r_ * 100:.2f}%/tahun). Tambahan dialokasikan ke sel dengan potensi tertinggi (dekat terbangun dan jalan, lereng landai), bukan air atau lereng > 25%. Kelas lain dianggap tetap.',
+              ['io', 'osm', 'cop'], 'Pendekatan permintaan-alokasi seperti model CLUE-S (Verburg, P. H. dkk. 2002. Environmental Management 30: 391-405), sangat disederhanakan.', _f4.IO_LEG if '_f4' in globals() else None,
+              'Skenario, bukan prediksi pasti. Tidak memperhitungkan rencana tata ruang dan kebijakan.')
+    D.E = E; D.esri_akhir = a1
+
+def produk_jasa_ekosistem(D, W):
+    G, M = D.G, D.M; wc = D.wc
+    if wc is None: return
+    def tulis(kode, nama, tabel, metode, tambah=None, src=('wc',)):
+        s = skor_wc(wc, tabel, 0)
+        if tambah is not None: s = np.clip(s * 0.6 + tambah * 0.4, 0, 5)
+        k = np.where(M & (s > 0), np.clip(np.round(s), 1, 5), 0).astype('uint8')
+        W.tif('jasa_ekosistem', f'olahan2_jasa_ekosistem_{kode}', k, 'uint8', 0, f'Jasa ekosistem: {nama} (indikatif, 5 kelas)', metode, list(src),
+              'Burkhard, B. dkk. 2012. Mapping ecosystem service supply, demand and budgets. Ecological Indicators 21: 17-29; Permen LHK No. P.13/2019 (pendekatan jasa ekosistem dalam DDDT LH).', LR,
+              'Pendekatan matriks tutupan lahan (proksi); bukan pengukuran langsung.')
+    tulis('penyedia_pangan', 'penyedia pangan', {40: 5, 30: 3, 20: 2, 10: 2, 90: 2, 95: 3, 80: 3, 60: 1, 50: 1}, 'Skor kapasitas per kelas WorldCover (pertanian 5, mangrove/perairan 3, padang rumput 3, hutan/semak 2, terbangun dan terbuka 1).')
+    wy = None
+    if D.ch is not None:
+        et = 26.3 - 0.6 * D.Zf / 100
+        wy = skor(D.ch - (1000 + 20 * et), [500, 1000, 1500, 2000], [1, 2, 3, 4, 5])
+    tulis('penyedia_air', 'penyedia air', {10: 5, 95: 4, 90: 4, 80: 5, 20: 3, 30: 3, 40: 2, 60: 1, 50: 1}, 'Skor tutupan lahan (60%) dan surplus hujan terhadap penguapan tahunan pendekatan (40%).', wy, ('wc', 'chirps'))
+    rt = skor(D.lereng_pct, [3, 8, 15, 30], [5, 4, 3, 2, 1])
+    tulis('pengatur_banjir', 'pengatur tata air dan banjir', {10: 5, 95: 5, 90: 5, 20: 4, 30: 3, 40: 3, 60: 1, 50: 1, 80: 4}, 'Skor tutupan lahan (60%) dan kemampuan menahan air dari lereng landai (40%).', rt, ('wc', 'cop'))
+    ca = None
+    if D.tc is not None: ca = skor(np.where(D.loss > 0, 0, D.tc) if D.loss is not None else D.tc, [10, 30, 50, 70], [1, 2, 3, 4, 5])
+    tulis('pengatur_iklim', 'pengatur iklim (penyimpan karbon)', {10: 5, 95: 5, 90: 4, 20: 3, 30: 2, 40: 2, 60: 1, 50: 1, 80: 1}, 'Skor tutupan lahan (60%) dan persen tutupan pohon 2024 Hansen (40%).', ca, ('wc', 'hansen'))
+    jj = jarak(rasterkan(D.jalan.geometry.values, G).astype(bool), G) if D.jalan is not None and len(D.jalan) else np.full(G.shape, 1e4, 'float32')
+    hb = skor(jj, [250, 500, 1000, 3000], [1, 2, 3, 4, 5])
+    tulis('habitat', 'habitat keanekaragaman hayati', {10: 5, 95: 5, 90: 4, 80: 3, 20: 3, 30: 3, 40: 2, 60: 1, 50: 1}, 'Skor tutupan alami (60%) dan jauh dari jalan (40%).', hb, ('wc', 'osm'))
+    air = np.zeros(G.shape, bool)
+    if D.air is not None and len(D.air): air |= rasterkan(D.air.geometry.values, G).astype(bool)
+    dek = skor(jarak(air, G), [200, 500, 1000, 3000], [5, 4, 3, 2, 1]) * 0.5 + skor(D.lereng_pct, [3, 8, 15, 30], [2, 3, 4, 5, 5]) * 0.5
+    tulis('rekreasi_estetika', 'rekreasi dan keindahan alam', {10: 5, 95: 4, 80: 5, 90: 4, 20: 3, 30: 4, 40: 3, 60: 2, 50: 1}, 'Skor kealamian tutupan lahan (60%) dan kedekatan dengan air serta variasi relief (40%).', dek, ('wc', 'osm', 'cop'))
+    er = baca(D, 'olahan_erosi_usle.tif')
+    ec = None
+    if er is not None: ec = skor(er, [15, 60, 180, 480], [5, 4, 3, 2, 1])
+    tulis('pengendali_erosi', 'pengendali erosi', {10: 5, 95: 5, 90: 5, 20: 4, 30: 4, 40: 2, 60: 1, 50: 3, 80: 3}, 'Skor tutupan lahan (60%) dan kebalikan laju erosi USLE fase 3 (40%).', ec, ('wc', 'cop', 'soil', 'chirps'))
+    lab, kec = label_kecamatan(D)
+    if lab is not None and D.pop is not None:
+        nk = len(kec); g = kec[['nama', 'geometry']].copy()
+        g['lahan_pertanian_ha'] = (per_kec(lab, nk, wc == 40) * G.ha).round(1); g['penduduk'] = per_kec(lab, nk, D.pop).round()
+        g['produksi_setara_beras_ton'] = (g.lahan_pertanian_ha * 5.0 * 0.6).round(1); g['kebutuhan_ton'] = (g.penduduk * 0.139).round(1)
+        g['rasio_daya_dukung'] = (g.produksi_setara_beras_ton / g.kebutuhan_ton.clip(lower=0.01)).round(2)
+        g['status'] = np.where(g.rasio_daya_dukung >= 1, 'surplus (terlampaui belum)', 'defisit (terlampaui)')
+        W.vek('jasa_ekosistem', 'olahan2_daya_dukung_pangan_per_kecamatan', {'daya_dukung_pangan': g}, 'Daya dukung pangan per kecamatan (sederhana)',
+              'Produksi setara beras = luas pertanian WorldCover x 5 ton GKG/ha x 0,6 (rendemen dan sebagian lahan untuk komoditas lain). Kebutuhan = penduduk model x 139 kg beras/kapita/tahun. Rasio >= 1 = surplus.',
+              ['wc', 'hrsl', 'osm'], 'Permen LH No. 17 Tahun 2009 tentang Pedoman Penentuan Daya Dukung Lingkungan Hidup; konsumsi beras per kapita BPS (sekitar 139 kg/tahun).', 'Sangat disederhanakan: tidak membedakan sawah dan ladang, indeks pertanaman, dan perdagangan antarwilayah.', shp=D.shp)
+
+def produk_kota(D, W):
+    G, M = D.G, D.M
+    if D.bld_n is None: D.prod.lewati('Permukiman dan kota', 'data bangunan tidak ada'); return
+    f = max(1, int(round(100 / D.res_m))); Gk = G.turun(f) if f > 1 else G
+    def ke100(a, how='sum'): return f3.blok(a.astype('float32'), f, how)[:Gk.H, :Gk.W] if f > 1 else a
+    Mk = ke100(M.astype('float32'), 'max') > 0
+    luas = ke100(D.bld_luas); n = ke100(D.bld_n); sel_m2 = Gk.m2
+    tutup = np.clip(luas / sel_m2 * 100, 0, 100)
+    W.tif('permukiman_kota', 'olahan2_rasio_tutupan_bangunan_persen', tutup, 'float32', -9999, 'Rasio tutupan bangunan (%) per sel sekitar 100 m', 'Jumlah luas tapak bangunan dibagi luas sel.', ['osm'], 'Konsep Koefisien Dasar Bangunan (KDB).', G=Gk, M=Mk, presisi=1)
+    p = D.f('bangunan.gpkg'); lantai = None
+    if p:
+        try:
+            b = pyogrio.read_dataframe(p, columns=['luas_m2', 'tinggi_m'])
+            c = shapely.centroid(b.geometry.values); x, y = shapely.get_x(c), shapely.get_y(c)
+            lt = np.clip(np.round(b.tinggi_m.fillna(3.5).values / 3.5), 1, 60); lt[~np.isfinite(lt)] = 1
+            lantai = jumlah_titik(Gk, x, y, b.luas_m2.fillna(0).values * lt).astype('float32')
+            tinggi = jumlah_titik(Gk, x[lt >= 4], y[lt >= 4]).astype('float32'); del b, c
+        except Exception as e: D.prod.lewati('Luas lantai', repr(e)[:100])
+    if lantai is not None:
+        W.tif('permukiman_kota', 'olahan2_perkiraan_luas_lantai', [lantai, lantai / sel_m2], 'float32', -9999, 'Perkiraan luas lantai bangunan (m2) dan koefisien lantai per sel sekitar 100 m',
+              'Luas tapak x jumlah lantai; jumlah lantai = tinggi bangunan / 3,5 m (bila tinggi kosong dianggap 1 lantai). Band 2 = luas lantai / luas sel (mirip KLB).', ['osm'], 'Konsep Koefisien Lantai Bangunan (KLB).', G=Gk, M=Mk, desc=['luas_lantai_m2', 'koef_lantai'], presisi=2,
+              catatan='Data tinggi bangunan Overture sering kosong; hasil cenderung di bawah kenyataan.')
+        W.tif('permukiman_kota', 'olahan2_kepadatan_bangunan_tinggi', tinggi, 'float32', -9999, 'Jumlah bangunan 4 lantai ke atas per sel sekitar 100 m', 'Bangunan dengan tinggi >= 14 m (4 lantai x 3,5 m).', ['osm'], '', G=Gk, M=Mk, presisi=0)
+    pop = ke100(D.pop) if D.pop is not None else np.zeros(Gk.shape)
+    pk = pop / (sel_m2 / 1e6); poi = None
+    if D.poi is not None and len(D.poi):
+        pt = D.poi.geometry.representative_point(); poi = jumlah_titik(Gk, pt.x.values, pt.y.values)
+    pj = f3.panjang_per_sel(Gk, D.jalan.geometry.values) / (sel_m2 / 1e6) if D.jalan is not None and len(D.jalan) else None
+    sm = lambda a: ndi.uniform_filter(a.astype('float32'), 5)
+    parts = [(0.35, skor(sm(tutup), [5, 15, 30, 45], [1, 2, 3, 4, 5])), (0.30, skor(sm(pk), [500, 2000, 5000, 10000], [1, 2, 3, 4, 5])),
+             (0.20, skor(sm(poi), [0.5, 2, 5, 10], [1, 2, 3, 4, 5]) if poi is not None else None), (0.15, skor(sm(pj), [2, 5, 10, 15], [1, 2, 3, 4, 5]) if pj is not None else None)]
+    nb = [('tutupan bangunan', .35), ('kepadatan penduduk', .3), ('kepadatan POI', .2), ('kepadatan jalan', .15)]
+    S_, _ = gabung(parts); ik = kelas5(S_)
+    W.tif('permukiman_kota', 'olahan2_indeks_kekotaan', [ik, S_], 'float32', -9999, 'Indeks kekotaan (urban-rural) 5 kelas', f'Skor berbobot (rata-rata jendela sekitar 500 m): {teks_bobot(nb, parts)}. 1 perdesaan ... 5 inti kota.', ['osm', 'hrsl', 'poi'],
+          'Konsep klasifikasi urban-rural, misal Degree of Urbanisation (Eurostat/UN 2021) dan kriteria perkotaan BPS, disederhanakan.',
+          [(1, 'Perdesaan', '#ffffcc'), (2, 'Peri-urban', '#c2e699'), (3, 'Suburban', '#fdae61'), (4, 'Perkotaan', '#f46d43'), (5, 'Inti kota', '#a50026')], G=Gk, M=Mk, desc=['kelas', 'skor'], presisi=2)
+    if pj is not None:
+        simp = None
+        try:
+            u_, n_s, _ = f3.simpul_jalan(D.jalan); ss = u_[n_s >= 3]; simp = jumlah_titik(Gk, ss[:, 0], ss[:, 1]) if len(ss) else None
+        except Exception: simp = None
+        kj = ndi.uniform_filter(pj, 10); W.tif('akses_layanan', 'olahan2_kepadatan_jalan_km_per_km2', kj, 'float32', -9999, 'Kepadatan jalan (km per km2), rata-rata jendela 1 km', 'Panjang jalan OSM per sel 100 m, dirata-rata dalam jendela 1 km.', ['osm'], '', G=Gk, M=Mk, presisi=2)
+        if simp is not None:
+            W.tif('akses_layanan', 'olahan2_kepadatan_simpang_per_km2', ndi.uniform_filter(simp.astype('float32'), 10) / (sel_m2 / 1e6), 'float32', -9999, 'Kepadatan simpang jalan (per km2), jendela 1 km', 'Titik pertemuan 3 ruas atau lebih per km2.', ['osm'], 'Ewing, R. dan Cervero, R. 2010. Travel and the built environment. JAPA 76: 265-294.', G=Gk, M=Mk, presisi=2)
+            div = None
+            if D.poi is not None and len(D.poi):
+                kel = D.poi.kelompok.fillna('lain').values; pt = D.poi.geometry.representative_point()
+                ks = sorted(set(kel)); cnt = np.stack([ndi.uniform_filter(jumlah_titik(Gk, pt.x.values[kel == k], pt.y.values[kel == k]).astype('float32'), 5) for k in ks])
+                tot_ = cnt.sum(axis=0); pr = cnt / np.maximum(tot_, 1e-6); div = -(pr * np.log(np.maximum(pr, 1e-9))).sum(axis=0) / np.log(max(len(ks), 2)); del cnt
+            parts = [(0.4, skor(ndi.uniform_filter(simp.astype('float32'), 5) / (sel_m2 / 1e6), [20, 50, 100, 150], [1, 2, 3, 4, 5])), (0.3, skor(div, [0.2, 0.4, 0.6, 0.8], [1, 2, 3, 4, 5]) if div is not None else None),
+                     (0.3, skor(sm(pk), [500, 2000, 5000, 10000], [1, 2, 3, 4, 5]))]
+            S2, _ = gabung(parts)
+            W.tif('permukiman_kota', 'olahan2_indeks_kemudahan_jalan_kaki', kelas5(S2), 'uint8', 0, 'Indeks kemudahan berjalan kaki (walkability) 5 kelas',
+                  'Kepadatan simpang (40%), keragaman jenis POI dalam sekitar 500 m (entropi, 30%), dan kepadatan penduduk (30%).', ['osm', 'poi', 'hrsl'], 'Frank, L. D. dkk. 2010. The development of a walkability index. British Journal of Sports Medicine 44: 924-933.', LR, G=Gk, M=Mk)
+    if D.wc is not None:
+        hijau = np.isin(D.wc, [10, 20, 30, 95]) & M; lab_, n_ = ndi.label(hijau)
+        if n_:
+            sz = np.bincount(lab_.ravel()) * G.ha; rth = hijau & (sz >= 0.5)[lab_]
+            jr = jarak(rth, G); bt = D.wc == 50
+            W.tif('permukiman_kota', 'olahan2_jarak_ke_ruang_hijau_m', np.where(bt & M, jr, np.nan), 'float32', -9999, 'Jarak dari area terbangun ke ruang hijau >= 0,5 ha (m)', 'Hanya dihitung untuk sel terbangun WorldCover. Ruang hijau = pohon, semak, rumput, mangrove dengan hamparan >= 0,5 ha.', ['wc'],
+                  'WHO Regional Office for Europe. 2016. Urban green spaces and health (rekomendasi akses <= 300 m).', presisi=0)
+            lab, kec = label_kecamatan(D)
+            if lab is not None and D.pop is not None:
+                nk = len(kec); g = kec[['nama', 'geometry']].copy()
+                g['ruang_hijau_ha'] = (per_kec(lab, nk, rth) * G.ha).round(2); g['terbangun_ha'] = (per_kec(lab, nk, bt) * G.ha).round(2); g['penduduk'] = per_kec(lab, nk, D.pop).round()
+                g['rth_m2_per_kapita'] = (g.ruang_hijau_ha * 1e4 / g.penduduk.clip(lower=1)).round(1)
+                g['persen_terbangun'] = (g.terbangun_ha / (g.to_crs(6933).area / 1e4).clip(lower=0.01) * 100).round(2)
+                bl = bt & M; lb2, nn = ndi.label(bl)
+                if nn:
+                    sz2 = np.bincount(lb2.ravel()); sz2[0] = 0; kec_lab = np.zeros(nn + 1, 'int32')
+                    np.maximum.at(kec_lab, lb2[bl], lab[bl])
+                    g['jumlah_petak_terbangun'] = [int(((kec_lab == i + 1) & (sz2 > 0)).sum()) for i in range(nk)]
+                    g['indeks_petak_terbesar'] = [round(float(sz2[kec_lab == i + 1].max() / max(sz2[kec_lab == i + 1].sum(), 1) * 100), 1) if (kec_lab == i + 1).any() else 0 for i in range(nk)]
+                    g['pola_kota'] = np.where(g.indeks_petak_terbesar >= 60, 'kompak', np.where(g.indeks_petak_terbesar >= 30, 'campuran', 'menyebar'))
+                W.vek('permukiman_kota', 'olahan2_rth_dan_pola_kota_per_kecamatan', {'rth_pola_kota': g}, 'Ruang hijau per kapita dan pola kota (kompak/menyebar) per kecamatan',
+                      'RTH per kapita = luas ruang hijau WorldCover / penduduk model. Indeks petak terbesar = luas petak terbangun terbesar / total terbangun (%): >= 60 kompak, 30-60 campuran, < 30 menyebar.', ['wc', 'hrsl', 'osm'],
+                      'UU No. 26 Tahun 2007 (RTH 30%); McGarigal, K. 2015. FRAGSTATS Help (Largest Patch Index).', shp=D.shp)
+    lst = D.f('suhu_permukaan_lahan_modis.tif')
+    if lst:
+        with rasterio.open(lst) as s: ds = list(s.descriptions)
+        siang = [i + 1 for i, d in enumerate(ds) if d and 'siang' in d]
+        arrs = [ke_grid(lst, G, band=b, rs='bil') for b in siang] if siang else []
+        arrs = [a for a in arrs if np.isfinite(a[M]).mean() > 0.5]
+        if arrs and D.wc is not None:
+            ls = np.nanmean(np.stack(arrs), axis=0); ref = np.nanmean(ls[M & np.isin(D.wc, [10, 20, 30, 40])]) if (M & np.isin(D.wc, [10, 20, 30, 40])).any() else np.nanmean(ls[M])
+            uhi = (ls - ref).astype('float32')
+            W.tif('permukiman_kota', 'olahan2_pulau_panas_kota', [np.digitize(uhi, [0, 1, 2, 3, 4]).astype('float32'), uhi], 'float32', -9999, 'Pulau panas kota: selisih suhu permukaan siang terhadap rata-rata lahan bervegetasi (C)',
+                  'Rata-rata LST MODIS siang beberapa tahun (fase 4) dikurangi rata-rata LST sel pohon/semak/rumput/pertanian di wilayah ini. Band 1 kelas: 0 (< 0), 1 (0-1), 2 (1-2), 3 (2-3), 4 (3-4), 5 (>= 4 C).',
+                  ['modis', 'wc'], 'Peng, S. dkk. 2012. Surface urban heat island across 419 global big cities. Environmental Science and Technology 46: 696-703.', desc=['kelas', 'selisih_C'], presisi=2, catatan='Resolusi asli MODIS sekitar 1 km.')
+
+TARGET2 = [('sd', 'sekolah dasar', r'elementary|primary_school|sekolah dasar|\bsd\b|madrasah ibtidaiyah'), ('smp', 'SMP', r'middle_school|junior_high|\bsmp\b|madrasah tsanawiyah'),
+           ('sma', 'SMA/SMK', r'high_school|secondary_school|vocational|\bsma\b|\bsmk\b|madrasah aliyah'), ('puskesmas_klinik', 'puskesmas dan klinik', r'community_health|clinic|puskesmas|medical_center|health_center'),
+           ('rumah_sakit', 'rumah sakit', r'hospital|rumah sakit'), ('bank', 'bank dan ATM', r'\bbank\b|atm|credit_union')]
+def produk_akses2(D, W):
+    from skimage.graph import MCP_Geometric
+    G, M = D.G, D.M
+    if D.poi is None or not len(D.poi): D.prod.lewati('Akses per jenis layanan', 'tidak ada POI'); return
+    Ga = G.dengan_res(max(G.res, 0.0009)); Ma = f3._kegrid(M.astype('float32'), G, Ga, 'near') > 0.5
+    if Ma.sum() < 4: return
+    tx = (D.poi.kategori.fillna('') + ' ' + D.poi.kategori_alt.fillna('') + ' ' + D.poi.nama.fillna('')).str.lower()
+    sm = np.full(Ga.shape, 4.0, 'float32')
+    if D.wc is not None: wc = f3._kegrid(D.wc.astype('float32'), G, Ga, 'near'); sm[wc == 80] = np.nan
+    if D.jalan is not None and len(D.jalan):
+        for kls, v in sorted(f3.SPEED_MOTOR.items(), key=lambda t: t[1]):
+            g = D.jalan[D.jalan.kelas_osm == kls]
+            if len(g): sm[rasterkan(g.geometry.values, Ga).astype(bool)] = v
+    cost = np.where(np.isfinite(sm), 60.0 / (sm * 1000.0), 1e6)
+    pop = jumlah_titik(Ga, *G.xy(*np.nonzero(D.pop > 0)), D.pop[D.pop > 0]) if D.pop is not None else None
+    arrs, desc, rows = [], [], []
+    for k, nm, pat in TARGET2:
+        t = D.poi[tx.str.contains(pat, regex=True)]
+        if not len(t): D.prod.lewati(f'Akses {nm}', 'tidak ada titiknya'); continue
+        pt = t.geometry.representative_point(); rr, cc = Ga.rc(pt.x.values, pt.y.values); ok = (rr >= 0) & (rr < Ga.H) & (cc >= 0) & (cc < Ga.W)
+        if not ok.any(): continue
+        mcp = MCP_Geometric(cost, sampling=(Ga.dy, Ga.dx), fully_connected=True); c, _ = mcp.find_costs(list(zip(rr[ok].tolist(), cc[ok].tolist())))
+        c = c.astype('float32'); c[c > 5e4] = np.nan; arrs.append(c); desc.append(k)
+        if pop is not None:
+            tot = pop[Ma].sum()
+            for th in [15, 30, 60]: rows.append(dict(layanan=nm, batas_menit=th, penduduk_terjangkau=round(float(pop[Ma & (c <= th)].sum())), persen=round(float(pop[Ma & (c <= th)].sum() / max(tot, 1e-9) * 100), 2)))
+    if not arrs: return
+    W.tif('akses_layanan', 'olahan2_waktu_tempuh_motor_per_jenis_layanan', arrs, 'float32', -9999, 'Waktu tempuh sepeda motor ke layanan terdekat per jenis (menit)',
+          'Biaya jarak kumulatif pada grid (kecepatan jalan per kelas OSM seperti fase 3, di luar jalan 4 km/jam). Jenis layanan dipilih dari kategori dan nama POI Overture: ' + ', '.join(f'band {i + 1} = {d}' for i, d in enumerate(desc)) + '.',
+          ['osm', 'poi', 'wc'], 'Weiss, D. J. dkk. 2018. A global map of travel time to cities. Nature 553: 333-336.', desc=desc, G=Ga, M=Ma, presisi=1, catatan='Jenis sekolah dan faskes dari kategori POI bisa tertukar atau tidak lengkap.')
+    if rows: W.csv('akses_layanan', 'statistik_penduduk_terjangkau_per_jenis_layanan', pd.DataFrame(rows), 'Persentase penduduk dalam jangkauan 15, 30, 60 menit per jenis layanan', 'Penduduk model di sel dengan waktu tempuh <= batas.', ['osm', 'poi', 'hrsl'])
+    if pop is not None:
+        for k, nm in [('sd', 'sekolah dasar'), ('puskesmas_klinik', 'puskesmas/klinik')]:
+            if k not in desc: continue
+            c = arrs[desc.index(k)]; cel = np.where(Ma & (np.nan_to_num(c, nan=999) > 30), pop, 0).astype('float32')
+            sc = ndi.uniform_filter(cel, 11) * 121; pr = np.where(cel > 0, kelas5(skor(sc, [50, 200, 500, 1500], [1, 2, 3, 4, 5])), 0).astype('uint8')
+            W.tif('perencanaan', f'olahan2_prioritas_lokasi_{k}_baru', pr, 'uint8', 0, f'Prioritas lokasi {nm} baru (indikatif)',
+                  f'Sel berpenduduk yang waktu tempuh motornya ke {nm} terdekat > 30 menit, diberi kelas menurut jumlah penduduk tak terlayani dalam jendela sekitar 1 km (< 50 ... > 1.500 jiwa).',
+                  ['osm', 'poi', 'hrsl'], 'Pendekatan location-allocation sederhana; Permendikbud No. 1 Tahun 2021 (zonasi sekolah) dan Permenkes No. 43 Tahun 2019 (Puskesmas) sebagai konteks.', LR, G=Ga, M=Ma)
+    D.akses2 = dict(zip(desc, arrs)); D.Ga = Ga; D.Ma = Ma
+
+def produk_pesisir_energi2(D, W):
+    G, M = D.G, D.M
+    if D.pesisir:
+        jp = getattr(D, 'jp', None)
+        if jp is None: jp = f3.jarak_vektor([D.pantai], D, 0.0)
+        z = (jp <= 500) & M
+        W.tif('pesisir_energi', 'olahan2_kemiringan_pantai', np.where(z, D.lereng_pct, np.nan), 'float32', -9999, 'Kemiringan lahan pantai (%) dalam 500 m dari garis pantai', 'Lereng DEM di jalur 0-500 m dari garis pantai.', ['cop', 'osm'], presisi=1)
+        mg = None; p = D.f('mangrove_gmw_2020.gpkg')
+        if p:
+            g = f3.baca_gpkg(p)
+            if g is not None and len(g): mg = rasterkan(g.geometry.values, G, False).astype(bool)
+        if mg is None and D.wc is not None: mg = D.wc == 95
+        if mg is not None:
+            cocok = (jp <= 2000) & (D.Zf <= 3) & (D.lereng_pct < 3) & M & ~mg
+            if D.wc is not None: cocok &= ~np.isin(D.wc, [50, 80])
+            dekat = jarak(mg, G) <= 2000
+            cm = np.zeros(G.shape, 'uint8'); cm[cocok & dekat] = 1; cm[cocok & ~dekat] = 2
+            W.tif('pesisir_energi', 'olahan2_celah_dan_kesesuaian_rehabilitasi_mangrove', cm, 'uint8', 0, 'Lahan pesisir sesuai untuk rehabilitasi mangrove (indikatif)',
+                  'Sel bukan mangrove (GMW 2020) dalam 2 km dari pantai, ketinggian <= 3 m, lereng < 3%, bukan terbangun/air. 1 = dekat mangrove yang ada (<= 2 km, celah/tepi), 2 = jauh dari mangrove.', ['gmw', 'cop', 'osm', 'wc'],
+                  'Kriteria lokasi rehabilitasi mangrove (Kementerian LHK; Lewis, R. R. 2005. Ecological engineering for successful management and restoration of mangrove forests. Ecological Engineering 24).',
+                  [(1, 'Sesuai, dekat mangrove (celah/tepi)', '#1b7837'), (2, 'Sesuai, jauh dari mangrove', '#a6dba0')], 'Belum memperhitungkan pasang surut, salinitas, dan status lahan.')
+        jj = jarak(rasterkan(D.jalan.geometry.values, G).astype(bool), G) if D.jalan is not None and len(D.jalan) else np.full(G.shape, 1e4, 'float32')
+        wp = np.zeros(G.shape, 'uint8'); z2 = (jp <= 300) & M
+        if D.wc is not None: z2 &= ~np.isin(D.wc, [50, 95])
+        s_ = np.where(D.lereng_pct < 8, 2, 0) + np.where(jj <= 1000, 2, np.where(jj <= 3000, 1, 0)) + np.where(D.Zf <= 10, 1, 0)
+        wp[z2] = np.select([s_[z2] >= 5, s_[z2] >= 3], [1, 2], 3)
+        W.tif('pesisir_energi', 'olahan2_potensi_wisata_pantai', wp, 'uint8', 0, 'Potensi wisata pantai (indikatif)', 'Jalur 0-300 m dari pantai, bukan mangrove/terbangun. Skor: landai < 8% (+2), dekat jalan <= 1 km (+2) atau <= 3 km (+1), dataran rendah <= 10 m (+1). Kelas 1 tinggi (>= 5), 2 sedang (3-4), 3 rendah.',
+              ['cop', 'osm', 'wc'], 'Yulianda, F. 2007. Ekowisata bahari sebagai alternatif pemanfaatan sumberdaya pesisir berbasis konservasi (indeks kesesuaian wisata pantai), disederhanakan.',
+              [(1, 'Tinggi', '#08519c'), (2, 'Sedang', '#6baed6'), (3, 'Rendah', '#deebf7')], 'Tanpa data pasir, ombak, kecerahan air, dan keamanan pantai.')
+    h = getattr(D, 'h', None)
+    if h is not None and D.ch is not None:
+        sg = f3.garis_sungai(D, h)
+        if sg is not None and len(sg):
+            et = 1000 + 20 * (26.3 - 0.6 * np.nanmean(D.Zf[M]) / 100); lim = max(0.0, float(np.nanmean(D.ch[M])) - et) / 1000
+            a0, a1 = [], []
+            for geom in sg.geometry.values:
+                c = shapely.get_coordinates(geom); r0, c0 = G.rc(c[:1, 0], c[:1, 1]); r1, c1 = G.rc(c[-1:, 0], c[-1:, 1])
+                a0.append(float(h.zc[np.clip(r0[0], 0, G.H - 1), np.clip(c0[0], 0, G.W - 1)])); a1.append(float(h.zc[np.clip(r1[0], 0, G.H - 1), np.clip(c1[0], 0, G.W - 1)]))
+            sg['head_m'] = np.round(np.abs(np.array(a0) - np.array(a1)), 1)
+            sg['debit_rata_m3_s'] = (sg.luas_hulu_km2 * 1e6 * lim / 31536000).round(3)
+            sg['daya_kw'] = (9.81 * sg.debit_rata_m3_s * 0.3 * sg.head_m * 0.7).round(1)
+            sg = sg[(sg.daya_kw >= 5) & (sg.head_m >= 5)]
+            if len(sg):
+                sg['kelas'] = pd.cut(sg.daya_kw, [0, 100, 1000, 1e9], labels=['pikohidro/mikrohidro kecil (5-100 kW)', 'mikrohidro (100-1.000 kW)', 'minihidro (> 1 MW)']).astype(str)
+                W.vek('pesisir_energi', 'olahan2_potensi_mikrohidro', {'potensi_mikrohidro': sg}, 'Potensi pembangkit listrik mikrohidro per ruas sungai (indikatif)',
+                      f'P = 9,81 x Q x H x 0,7 (efisiensi). Q andalan = 30% debit rata-rata; debit rata-rata = luas hulu x limpasan tahunan pendekatan ({lim * 1000:.0f} mm, hujan dikurangi penguapan). H = beda tinggi ujung ruas. Hanya ruas >= 5 kW dan H >= 5 m.',
+                      ['cop', 'chirps'], 'Penche, C. 1998. Layman\'s Guidebook on How to Develop a Small Hydro Site. ESHA; Pedoman Teknis Standardisasi Peralatan dan Komponen PLTMH, Ditjen EBTKE.',
+                      'Perkiraan awal; perlu pengukuran debit dan survei lokasi.', shp=D.shp)
+    pv = D.f('surya_pvout.tif')
+    if pv:
+        pvo = ke_grid(pv, G, rs='bil')
+        if D.bld_luas is not None:
+            f = max(1, int(round(100 / D.res_m))); Gk = G.turun(f) if f > 1 else G
+            lu = f3.blok(D.bld_luas.astype('float32'), f)[:Gk.H, :Gk.W] if f > 1 else D.bld_luas
+            pvk = f3.blok(np.nan_to_num(pvo), f)[:Gk.H, :Gk.W] / (f * f) if f > 1 else pvo
+            Mk = (f3.blok(M.astype('float32'), f, 'max')[:Gk.H, :Gk.W] > 0) if f > 1 else M
+            atap = lu * 0.5 * 0.2 * pvk / 1000 * 365 / 365
+            W.tif('pesisir_energi', 'olahan2_potensi_plts_atap_mwh_per_tahun', atap * 365 / 1000 * 1000 / 1000, 'float32', -9999, 'Potensi listrik PLTS atap (MWh per tahun) per sel sekitar 100 m',
+                  'Luas atap = 50% luas tapak bangunan; kapasitas 0,2 kWp per m2 atap; produksi = kapasitas x PVOUT Global Solar Atlas (kWh/kWp/hari) x 365.', ['osm', 'gsa'], 'Global Solar Atlas 2.0; IESR. 2019. Laporan potensi PLTS atap di Indonesia.', G=Gk, M=Mk, presisi=2)
+        if D.wc is not None:
+            ok = M & np.isin(D.wc, [20, 30, 60]) & (D.lereng_pct < 5)
+            for kode in ('banjir', 'longsor'):
+                if kode in getattr(D, 'H', {}): ok &= D.H[kode][1] < 4
+            kp = np.where(ok, np.digitize(np.nan_to_num(pvo), [3.6, 3.9, 4.2]) + 1, 0).astype('uint8')
+            W.tif('pesisir_energi', 'olahan2_kesesuaian_plts_lahan', kp, 'uint8', 0, 'Kesesuaian lokasi PLTS terpasang di lahan (indikatif)',
+                  'Hanya semak, padang rumput, lahan terbuka (WorldCover), lereng < 5%, bukan bahaya banjir/longsor tinggi. Kelas dari PVOUT (kWh/kWp/hari): 1 < 3,6; 2 3,6-3,9; 3 3,9-4,2; 4 >= 4,2.', ['gsa', 'wc', 'cop'], 'Global Solar Atlas 2.0.',
+                  [(1, 'Rendah', '#fff7bc'), (2, 'Sedang', '#fec44f'), (3, 'Tinggi', '#ec7014'), (4, 'Sangat tinggi', '#993404')])
+    an = sorted(glob.glob(P(D.tmp, 'angin_*.tif')))
+    if an:
+        ws = ke_grid(an[0], G, rs='bil')
+        if np.isfinite(ws[M]).any() and D.wc is not None:
+            ok = M & ~np.isin(D.wc, [50, 80, 10, 95]) & (D.lereng_pct < 15)
+            ka = np.where(ok, np.digitize(np.nan_to_num(ws), [4, 5, 6, 7]) + 1, 0).astype('uint8')
+            W.tif('pesisir_energi', 'olahan2_kesesuaian_pltb_angin', ka, 'uint8', 0, 'Kesesuaian lokasi PLTB (angin) indikatif', f'Data angin Global Wind Atlas ({os.path.basename(an[0])}); lahan bukan hutan, mangrove, terbangun, air, dan lereng < 15%. Kelas kecepatan: < 4, 4-5, 5-6, 6-7, >= 7 m/s.',
+                  ['gwa', 'wc', 'cop'], 'Global Wind Atlas 3.0.', [(1, '< 4 m/s', '#f7fbff'), (2, '4-5 m/s', '#c6dbef'), (3, '5-6 m/s', '#6baed6'), (4, '6-7 m/s', '#2171b5'), (5, '>= 7 m/s', '#08306b')])
+    if D.wc is not None:
+        lab, kec = label_kecamatan(D)
+        if lab is not None:
+            nk = len(kec); g = kec[['nama', 'geometry']].copy(); g['pertanian_ha'] = (per_kec(lab, nk, D.wc == 40) * G.ha).round(1)
+            g['residu_ton_per_tahun'] = (g.pertanian_ha * 5.0 * 1.5 * 0.5).round(0); g['energi_mwh_per_tahun'] = (g.residu_ton_per_tahun * 15.0 / 3.6 * 0.25).round(0)
+            W.vek('pesisir_energi', 'olahan2_potensi_biomassa_residu_pertanian', {'potensi_biomassa': g}, 'Potensi energi listrik dari residu pertanian per kecamatan (indikatif)',
+                  'Residu = luas pertanian x 5 t/ha hasil x rasio residu 1,5 x 50% bisa diambil; energi = residu x 15 GJ/t / 3,6 x efisiensi 25%.', ['wc', 'osm'], 'Koopmans, A. dan Koppejan, J. 1997. Agricultural and forest residues: generation, utilization and availability. FAO RWEDP.', 'Perkiraan kasar.', shp=D.shp)
+
+def produk_perencanaan(D, W):
+    G, M = D.G, D.M
+    sl = D.lereng_pct; s1 = np.select([sl < 8, sl < 15, sl < 25, sl < 45], [20, 40, 60, 80], 100)
+    K = None; soil = D.tanah
+    if all(k in soil for k in ['pasir', 'debu', 'liat']):
+        K = soil['debu'] / np.maximum(soil['pasir'] + soil['debu'] + soil['liat'], 1)
+    s2 = np.select([K < 0.2, K < 0.3, K < 0.4, K < 0.5], [15, 30, 45, 60], 75) if K is not None else np.full(G.shape, 45, 'float32')
+    ih = (D.ch / 180) if D.ch is not None else None
+    s3 = np.select([ih < 13.6, ih < 20.7, ih < 27.7, ih < 34.8], [10, 20, 30, 40], 50) if ih is not None else np.full(G.shape, 30, 'float32')
+    tot = (s1 + s2 + s3).astype('float32')
+    fk = np.select([(tot >= 175) | (sl > 40) | (D.Zf >= 2000), tot >= 125], [1, 2], 3).astype('uint8')
+    fk[(fk == 3) & (sl < 8)] = 4
+    if D.wc is not None: fk[D.wc == 80] = 0
+    fk[~M] = 0
+    W.tif('perencanaan', 'olahan2_fungsi_kawasan_skoring_sk_mentan', [fk, tot], 'float32', -9999, 'Fungsi kawasan berdasarkan skoring SK Mentan 837/1980',
+          'Skor = lereng (8, 15, 25, 45%: 20-100) + jenis tanah menurut kepekaan erosi (proksi fraksi debu SoilGrids: 15-75) + intensitas hujan (hujan tahunan/180 hari hujan: 10-50). >= 175, lereng > 40% atau >= 2.000 m dpl = lindung; 125-174 = penyangga; < 125 = budidaya tanaman tahunan; budidaya dengan lereng < 8% = budidaya tanaman semusim dan permukiman.',
+          ['cop', 'soil', 'chirps'], 'SK Menteri Pertanian No. 837/Kpts/Um/11/1980 dan No. 683/Kpts/Um/8/1981 tentang Kriteria dan Tata Cara Penetapan Hutan Lindung dan Hutan Produksi.',
+          [(1, 'Kawasan lindung', '#006d2c'), (2, 'Kawasan penyangga', '#74c476'), (3, 'Budidaya tanaman tahunan', '#fdae6b'), (4, 'Budidaya tanaman semusim dan permukiman', '#fee6ce')], desc=['fungsi', 'skor'], presisi=0,
+          catatan='Jenis tanah diproksikan dari tekstur SoilGrids (tidak ada peta jenis tanah nasional berlisensi terbuka); hari hujan dianggap 180 hari/tahun. Bukan penetapan kawasan hutan resmi.')
+    jj = jarak(rasterkan(D.jalan.geometry.values, G).astype(bool), G) if D.jalan is not None and len(D.jalan) else np.full(G.shape, 1e4, 'float32')
+    jp_ = jarak(D.bld_n > 0, G) if D.bld_n is not None else np.full(G.shape, 1e4, 'float32')
+    air = np.zeros(G.shape, bool)
+    if D.air is not None and len(D.air): air |= rasterkan(D.air.geometry.values, G).astype(bool)
+    ja = jarak(air, G); H = getattr(D, 'H', {})
+    bb = H['banjir'][1] if 'banjir' in H else np.zeros(G.shape, 'uint8'); bl = H['longsor'][1] if 'longsor' in H else np.zeros(G.shape, 'uint8')
+    tak = (np.isin(D.wc, [80, 95, 10]) if D.wc is not None else np.zeros(G.shape, bool)) | (fk == 1)
+    def kelas(f, nama, metode, ruj, kode):
+        k = np.maximum.reduce(f).astype('uint8'); k[tak | ~M] = 0
+        W.tif('perencanaan', f'olahan2_kesesuaian_{kode}', k, 'uint8', 0, f'Kesesuaian lokasi {nama} (indikatif)', metode, ['cop', 'osm', 'wc', 'soil', 'chirps'], ruj, L4,
+              'Indikatif. Tata ruang, status lahan, dan kajian lingkungan (AMDAL) belum diperhitungkan. Hutan, mangrove, air, dan kawasan lindung skoring tidak dinilai.')
+    kelas([kelas_faktor(sl, R([(0, 8)], [(8, 15)], [(15, 25)])), np.select([jj <= 1000, jj <= 3000, jj <= 5000], [1, 2, 3], 4).astype('uint8'), np.where(bb >= 4, 4, np.where(bb == 3, 3, 1)).astype('uint8'),
+           np.where(bl >= 4, 4, 1).astype('uint8'), np.where(jp_ < 100, 3, 1).astype('uint8')],
+          'permukiman baru', 'Faktor pembatas: lereng (S1 < 8%, S2 < 15%, S3 < 25%), jarak ke jalan (S1 <= 1 km), bahaya banjir (tinggi = N, sedang = S3), bahaya longsor tinggi = N.', 'Permen PU No. 41/PRT/M/2007 tentang Pedoman Kriteria Teknis Kawasan Budi Daya.', 'permukiman_baru')
+    kelas([kelas_faktor(sl, R([(0, 3)], [(3, 8)], [(8, 15)])), np.select([jj <= 500, jj <= 2000, jj <= 5000], [1, 2, 3], 4).astype('uint8'), np.select([jp_ >= 2000, jp_ >= 1000, jp_ >= 500], [1, 2, 3], 4).astype('uint8'),
+           np.where(bb >= 4, 4, 1).astype('uint8'), np.select([ja >= 500, ja >= 200], [1, 2], 3).astype('uint8')],
+          'kawasan industri', 'Faktor pembatas: lereng (S1 < 3%, S2 < 8%, S3 < 15%), jarak ke jalan (S1 <= 0,5 km, S2 <= 2, S3 <= 5 km), jarak dari permukiman (S1 >= 2 km, S2 >= 1, S3 >= 0,5 km), bahaya banjir tinggi = N, jarak ke sungai (S1 >= 500 m).',
+          'Permenperin No. 40/M-IND/PER/6/2016 tentang Pedoman Teknis Pembangunan Kawasan Industri (lereng 0-15%, jarak dari permukiman minimal 2 km, dekat jalan arteri).', 'kawasan_industri')
+    liat = soil.get('liat')
+    kelas([kelas_faktor(sl, R([(0, 8)], [(8, 15)], [(15, 20)])), np.select([jp_ >= 1000, jp_ >= 500], [1, 3], 4).astype('uint8'), np.select([ja >= 300, ja >= 150], [1, 3], 4).astype('uint8'),
+           np.where(bb >= 3, 4, 1).astype('uint8'), (kelas_faktor(liat, R([(30, 100)], [(20, 30)], [(10, 20)])) if liat is not None else np.ones(G.shape, 'uint8')), np.select([jj <= 3000, jj <= 10000], [1, 2], 3).astype('uint8')],
+          'TPA (tempat pemrosesan akhir sampah)', 'Faktor pembatas: lereng (S1 < 8%, N > 20%), jarak dari permukiman (S1 >= 1 km, N < 500 m), jarak dari sungai/badan air (N < 150 m), bebas banjir (bahaya sedang ke atas = N), kadar liat tanah (S1 >= 30%, kedap), jarak ke jalan (S1 <= 3 km).',
+          'SNI 03-3241-1994 tentang Tata Cara Pemilihan Lokasi Tempat Pembuangan Akhir Sampah.', 'tpa')
+    nat = skor_wc(D.wc, {10: 5, 95: 5, 80: 4, 90: 4, 20: 3, 30: 4, 40: 2, 60: 2, 50: 1}) if D.wc is not None else np.full(G.shape, 3.0, 'float32')
+    sw = nat * 0.4 + skor(jj, [500, 2000, 5000, 10000], [5, 4, 3, 2, 1]) * 0.3 + skor(D.lereng_pct, [3, 8, 25, 45], [3, 4, 5, 4, 2]) * 0.3
+    kw = np.where(M, np.select([sw >= 4, sw >= 3.3, sw >= 2.6], [1, 2, 3], 4), 0).astype('uint8')
+    W.tif('perencanaan', 'olahan2_kesesuaian_wisata_alam', kw, 'uint8', 0, 'Kesesuaian kawasan wisata alam (indikatif)', 'Skor kealamian tutupan lahan (40%), akses jalan (30%), variasi relief (30%). Kelas S1 >= 4, S2 >= 3,3, S3 >= 2,6, lainnya N.',
+          ['wc', 'osm', 'cop'], 'Pendekatan analisis daya tarik wisata alam (misal Yulianda 2007), disederhanakan.', L4)
+
+def produk_skoring(D, W):
+    G, M = D.G, D.M; lab, kec = label_kecamatan(D)
+    if lab is None or len(kec) < 2: D.prod.lewati('Skoring kecamatan', 'kurang dari 2 kecamatan'); return
+    nk = len(kec); g = kec[['nama', 'geometry']].copy(); luas = (g.to_crs(6933).area / 1e6).clip(lower=0.01).values
+    pop = per_kec(lab, nk, D.pop) if D.pop is not None else np.zeros(nk)
+    ind = pd.DataFrame(index=range(nk))
+    ind['kepadatan_penduduk'] = pop / luas
+    if D.jalan is not None and len(D.jalan): ind['kepadatan_jalan'] = per_kec(lab, nk, f3.panjang_per_sel(G, D.jalan.geometry.values)) / luas
+    if D.bld_n is not None: ind['kepadatan_bangunan'] = per_kec(lab, nk, D.bld_n) / luas
+    if D.poi is not None and len(D.poi):
+        pt = D.poi.geometry.representative_point(); ind['kepadatan_poi'] = per_kec(lab, nk, jumlah_titik(G, pt.x.values, pt.y.values)) / luas
+    wt = baca(D, 'olahan_waktu_tempuh_motor_menit.tif', desc='faskes')
+    if wt is not None and D.pop is not None: ind['akses_faskes_15mnt'] = per_kec(lab, nk, np.where(np.nan_to_num(wt, nan=999) <= 15, D.pop, 0)) / np.maximum(pop, 1)
+    ws = baca(D, 'olahan_waktu_tempuh_motor_menit.tif', desc='sekolah')
+    if ws is not None and D.pop is not None: ind['akses_sekolah_15mnt'] = per_kec(lab, nk, np.where(np.nan_to_num(ws, nan=999) <= 15, D.pop, 0)) / np.maximum(pop, 1)
+    if D.wc is not None: ind['persen_terbangun'] = per_kec(lab, nk, D.wc == 50) / np.maximum(per_kec(lab, nk, M), 1)
+    z = (ind - ind.min()) / (ind.max() - ind.min()).replace(0, 1)
+    g['indeks_pembangunan'] = (z.mean(axis=1) * 100).round(1).values
+    g['kelas_pembangunan'] = pd.cut(g.indeks_pembangunan, [-1, 20, 40, 60, 80, 101], labels=['sangat rendah', 'rendah', 'sedang', 'tinggi', 'sangat tinggi']).astype(str)
+    g['peringkat_pembangunan'] = g.indeks_pembangunan.rank(ascending=False, method='min').astype(int)
+    for c in ind.columns: g[c] = ind[c].round(4).values
+    k = min(4, nk - 1)
+    if k >= 2:
+        from scipy.cluster.vq import kmeans2
+        X = z.fillna(0).values.astype('float64'); np.random.seed(0)
+        _, lb = kmeans2(X, k, minit='++', seed=0)
+        urut = pd.Series(g.indeks_pembangunan.values).groupby(lb).mean().sort_values().index.tolist()
+        nama_t = ['perdesaan/alami', 'transisi', 'pinggiran kota', 'pusat kota'][-k:] if k < 4 else ['perdesaan/alami', 'transisi', 'pinggiran kota', 'pusat kota']
+        g['tipologi'] = [nama_t[urut.index(v)] for v in lb]
+    W.vek('statistik_skoring', 'olahan2_indeks_pembangunan_dan_tipologi_kecamatan', {'indeks_kecamatan': g}, 'Indeks pembangunan wilayah sederhana, peringkat, dan tipologi kecamatan',
+          'Indikator dinormalisasi min-maks antarkecamatan (kepadatan penduduk, jalan, bangunan, POI, akses faskes dan sekolah 15 menit, persen terbangun) lalu dirata-rata (0-100). Tipologi = klaster k-means (maks. 4) atas indikator yang sama, diberi nama menurut rata-rata indeksnya.',
+          ['hrsl', 'osm', 'poi', 'wc'], 'Pendekatan indeks komposit (OECD/JRC. 2008. Handbook on Constructing Composite Indicators) dan klasterisasi k-means (MacQueen 1967).',
+          'Relatif antarkecamatan dalam satu kab/kota; bukan Indeks Pembangunan Manusia/IPD resmi.', shp=D.shp)
+    rows = []
+    for tema, kol in [('pembangunan', 'indeks_pembangunan')] + [(c, c) for c in ind.columns]:
+        for i in range(nk): rows.append(dict(tema=tema, kecamatan=g.nama.iloc[i], nilai=round(float(g[kol].iloc[i]), 4), peringkat=int(g[kol].rank(ascending=False, method='min').iloc[i])))
+    if getattr(D, 'H', None):
+        for kode, (nama, kb, kr) in D.H.items():
+            v = per_kec(lab, nk, np.where(kb > 0, kr, 0)) / np.maximum(per_kec(lab, nk, kb > 0), 1)
+            rr = pd.Series(v).rank(ascending=False, method='min')
+            for i in range(nk): rows.append(dict(tema=f'risiko {nama.lower()}', kecamatan=g.nama.iloc[i], nilai=round(float(v[i]), 3), peringkat=int(rr.iloc[i])))
+    W.csv('statistik_skoring', 'peringkat_kecamatan_per_tema', pd.DataFrame(rows), 'Peringkat kecamatan per tema (indikator pembangunan dan risiko bencana)', 'Peringkat 1 = nilai tertinggi.', ['hrsl', 'osm', 'poi', 'wc'])
+
 # ---------------- alur ----------------
 def selesai3b(dst):
     f = P(dst, 'SELESAI_FASE3B.txt')
@@ -925,7 +1349,10 @@ def olah3b_wilayah(poly, slug_, rel, nama, shp=False):
                    ('ternak dan perikanan', lambda: produk_ternak_ikan(D, W)), ('lahan lanjutan', lambda: produk_lahan_lanjut(D, W, ks)),
                    ('iklim lanjutan', lambda: produk_iklim2(D, W)), ('hidrologi DEM', lambda: setattr(D, 'h', f3.hidrologi(D))),
                    ('morfometri', lambda: produk_morfometri(D, getattr(D, 'h', None), W)), ('hidrologi lanjutan', lambda: produk_hidrologi2(D, getattr(D, 'h', None), W)),
-                   ('hutan lanjutan', lambda: produk_hutan2(D, W)), ('penduduk lanjutan', lambda: produk_penduduk2(D, W))]:
+                   ('hutan lanjutan', lambda: produk_hutan2(D, W)), ('penduduk lanjutan', lambda: produk_penduduk2(D, W)),
+                   ('perubahan lahan', lambda: produk_perubahan_lahan(D, W)), ('jasa ekosistem', lambda: produk_jasa_ekosistem(D, W)), ('permukiman dan kota', lambda: produk_kota(D, W)),
+                   ('akses per layanan', lambda: produk_akses2(D, W)), ('pesisir dan energi', lambda: produk_pesisir_energi2(D, W)), ('perencanaan', lambda: produk_perencanaan(D, W)),
+                   ('skoring kecamatan', lambda: produk_skoring(D, W))]:
         t1 = time.time()
         try: fn()
         except Exception as e: prod.lewati(nm, 'galat: ' + repr(e)[:150]); log('  GALAT', nm, repr(e)[:200]); traceback.print_exc()
