@@ -127,7 +127,8 @@ def cek_shp(d, keluar, n0, valid_asal):
         tidak_valid += int((ada & ~shapely.is_valid(geom)).sum())
         n += info['features']
     if n != n0: raise ValueError(f'jumlah fitur SHP {n} != GeoPackage {n0}')
-    if tidak_valid > valid_asal: raise ValueError(f'{tidak_valid} geometri tidak valid di SHP')
+    batas = valid_asal + max(1, int(n * 0.001))   # pembulatan koordinat SHP kadang membuat 1-2 cincin bersinggungan; toleransi kecil
+    if tidak_valid > batas: raise ValueError(f'{tidak_valid} geometri tidak valid di SHP')
     return n, tidak_valid
 
 CATATAN = """

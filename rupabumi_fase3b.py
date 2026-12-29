@@ -1328,15 +1328,19 @@ def produk_skoring(D, W):
     W.csv('statistik_skoring', 'peringkat_kecamatan_per_tema', pd.DataFrame(rows), 'Peringkat kecamatan per tema (indikator pembangunan dan risiko bencana)', 'Peringkat 1 = nilai tertinggi.', ['hrsl', 'osm', 'poi', 'wc'])
 
 # ---------------- alur ----------------
-def selesai3b(dst):
+PERBAIKAN3B = 2           # naikkan untuk mengulang wilayah di ULANG3B
+ULANG3B = {'Kepulauan Seribu', 'Sabu Raijua', 'Maluku Barat Daya', 'Kepulauan Tanimbar', 'Tolikara'}   # kolom sumber tidak lengkap pada putaran 30 Des
+def selesai3b(dst, nama=''):
     f = P(dst, 'SELESAI_FASE3B.txt')
     if not os.path.exists(f): return False
-    for l in open(f, encoding='utf-8'):
+    isi = open(f, encoding='utf-8').read().splitlines()
+    if nama.split(',')[0].strip() in ULANG3B and f'perbaikan: {PERBAIKAN3B}' not in isi: return False
+    for l in isi:
         if l.startswith('tahap: '): return set(VERSI3B) <= set(l[7:].strip())
     return False
 def olah3b_wilayah(poly, slug_, rel, nama, shp=False):
     dst = P(CFG['OUT'], rel)
-    if selesai3b(dst): log('lewati fase 3B (sudah)', nama); return
+    if selesai3b(dst, nama): log('lewati fase 3B (sudah)', nama); return
     t0 = time.time(); log('fase 3B mulai', nama)
     tmp = P(CFG['WORK'], 'f3bin', slug_); od = P(CFG['WORK'], 'f3bout', slug_); shutil.rmtree(od, ignore_errors=True)
     n = siapkan_masukan3b(rel, slug_, tmp); log('  masukan', n, 'zip')
@@ -1344,9 +1348,14 @@ def olah3b_wilayah(poly, slug_, rel, nama, shp=False):
     lama = f3.MAX_SEL; f3.MAX_SEL = int(os.environ.get('F3B_MAX_SEL', '8000000'))      # batas sel grid fase 3B (memori runner GitHub)
     try:
         D = f3.Dasar(tmp, poly, slug_)
-        if getattr(D, 'poi', None) is not None:
-            for k in ('nama', 'kelompok', 'kategori', 'kategori_alt'):
-                if k not in D.poi.columns: D.poi[k] = None
+        # lengkapi kolom yang kadang tidak ada di data sumber (pulau kecil, OSM jarang)
+        for atr, kols in (('poi', ('nama', 'kelompok', 'kategori', 'kategori_alt')), ('jalan', ('kelas_osm', 'nama')),
+                          ('air', ('nama', 'kelas_osm', 'jenis')), ('infra', ('nama', 'tipe', 'kelas')), ('alam', ('nama', 'kelas')), ('kec', ('nama',))):
+            g_ = getattr(D, atr, None)
+            if g_ is None: continue
+            for k in kols:
+                if k not in g_.columns: g_[k] = None
+            if atr == 'kec': g_['nama'] = [n if isinstance(n, str) and n.strip() else f'Kecamatan {i + 1}' for i, n in enumerate(g_['nama'])]
     finally: f3.MAX_SEL = lama
     D.nama = nama; D.shp = shp; D.kelas = []; D.prod = prod = f3.Produk()
     W = f3.Penulis(od, D.G, D.M, prod)
@@ -1365,7 +1374,7 @@ def olah3b_wilayah(poly, slug_, rel, nama, shp=False):
         except Exception as e: prod.lewati(nm, 'galat: ' + repr(e)[:150]); log('  GALAT', nm, repr(e)[:200]); traceback.print_exc()
         log(f'  {nm} {time.time() - t1:.0f} dtk'); gc.collect()
     z = f3.kemas3(od, dst, nama, f'rupabumi_{slug_}', prod, grup_daftar=GRUP3B, kepala='DATA TEROLAH LANJUTAN (FASE 3B)', label=LABEL3B, sisip='olahan2_')
-    open(P(dst, 'SELESAI_FASE3B.txt'), 'w').write(f'{datetime.datetime.now().isoformat()}\n' + '\n'.join(z) + '\n' + '\n'.join(f'dilewati: {t} - {a}' for t, a in prod.dilewati) + f'\ntahap: {VERSI3B}\n')
+    open(P(dst, 'SELESAI_FASE3B.txt'), 'w').write(f'{datetime.datetime.now().isoformat()}\n' + '\n'.join(z) + '\n' + '\n'.join(f'dilewati: {t} - {a}' for t, a in prod.dilewati) + f'\ntahap: {VERSI3B}\nperbaikan: {PERBAIKAN3B}\n')
     shutil.rmtree(tmp, ignore_errors=True); shutil.rmtree(od, ignore_errors=True); del D; gc.collect()
     log(f'fase 3B selesai {nama}: {len(z)} zip, {sum(1 for p in prod.daftar if not p["file"].endswith(".csv"))} peta, {time.time() - t0:.0f} dtk')
 def jalankan_fase3b(provinsi='semua', kabkota=None):
@@ -1378,7 +1387,7 @@ def jalankan_fase3b(provinsi='semua', kabkota=None):
         if kabkota: ks = ks[ks.slug.isin(kabkota)]
         for _, k in ks.iterrows():
             rel = P('paket', 'kabkota', p.slug, k.slug); d = P(CFG['OUT'], rel)
-            if selesai3b(d) or not os.path.exists(P(d, 'SELESAI_FASE3.txt')): continue
+            if selesai3b(d, f'{k.nama}, {p.nama}') or not os.path.exists(P(d, 'SELESAI_FASE3.txt')): continue
             if not getattr(siapkan_prov_hrsl, 'sudah', None) == p.slug:
                 try: siapkan_prov_hrsl(p.slug)
                 except Exception as e: log('  HRSL provinsi gagal:', repr(e)[:120])
