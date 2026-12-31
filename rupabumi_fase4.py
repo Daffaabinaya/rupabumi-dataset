@@ -184,9 +184,10 @@ def terraclimate():
     for v, _ in TC_VAR:
         out = P(d, f'{v}.nc')
         if os.path.exists(out): continue
-        nm = f'TERRACLIMATE_ALL/summaries/TerraClimate19912020_{v}.nc'
         sub = f'?var={v}&north={BOX[3]}&west={BOX[0]}&east={BOX[2]}&south={BOX[1]}&horizStride=1&accept=netcdf'
-        calon = [f'{h}/ncss/{nm}{sub}' for h in hosts] + [f'{h}/ncss/grid/{nm}{sub}' for h in hosts] + [f'{h}/fileServer/{nm}' for h in hosts]
+        calon = []
+        for nm in (f'TERRACLIMATE_ALL/climatology/TerraClimate_19912020_{v}.nc', f'TERRACLIMATE_ALL/summaries/TerraClimate19912020_{v}.nc'):   # folder climatology = alamat yang aktif Des 2026
+            calon += [f'{h}/fileServer/{nm}' for h in hosts] + [f'{h}/ncss/{nm}{sub}' for h in hosts] + [f'{h}/ncss/grid/{nm}{sub}' for h in hosts]
         err = None
         for u in calon:
             try: unduh(u, out); err = None; break

@@ -249,7 +249,7 @@ def folder_siap(remote, kode):
     for pv in prov:
         for kb in [d.rstrip('/') for d in rc('lsf', '--dirs-only', f'{remote}/paket/kabkota/{pv}', cek=False).split('\n') if d.strip()]:
             rel = f'paket/kabkota/{pv}/{kb}'
-            f4, t5 = waktu_penanda(remote, rel, ('SELESAI_FASE4.txt', 'SELESAI_FASE3B.txt'))
+            f4, t5 = waktu_penanda(remote, rel, ('SELESAI_FASE4.txt', 'SELESAI_FASE3B.txt', 'SELESAI_FASE6.txt'))
             if f4 and (not t5 or t5 < f4): out.append(rel)
     for pv in [d.rstrip('/') for d in rc('lsf', '--dirs-only', f'{remote}/paket/provinsi', cek=False).split('\n') if d.startswith(f'{kode}_')]:
         rel = f'paket/provinsi/{pv}'

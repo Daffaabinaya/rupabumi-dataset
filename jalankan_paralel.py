@@ -1,6 +1,6 @@
 """Rupabumi: penjalan GitHub Actions paralel.
-python jalankan_paralel.py persiapan  -> cache Overture, paket nasional/global, cache fase 2, 3 dan 4 (diunggah untuk job provinsi)
-python jalankan_paralel.py 63         -> semua fase untuk satu provinsi (kode BPS): fase 1, fase 2, fase 3, fase 4, fase 3B
+python jalankan_paralel.py persiapan  -> cache Overture, paket nasional/global, cache fase 2, 3, 4 dan 6 (diunggah untuk job provinsi)
+python jalankan_paralel.py 63         -> semua fase untuk satu provinsi (kode BPS): fase 1, fase 2, fase 3, fase 4, fase 3B, fase 6
 Tidak menulis nama atau email siapa pun ke file."""
 import os, sys, shutil
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -20,6 +20,9 @@ if mode == 'persiapan':
     g = fase2(); g['siapkan_fase2'](); g['muat_vektor'](); g['nasional_f2']()
     import rupabumi_fase3 as f3; f3.siapkan_fase3()
     import rupabumi_fase4 as f4; f4.siapkan_fase4()
+    try:
+        import rupabumi_fase6 as f6; f6.siapkan_fase6()
+    except Exception as e: r.log('fase 6 sumber nasional gagal:', repr(e)[:200])
     for sub, nm in [('fase2', '_cache_fase2'), ('fase3', '_cache_fase3'), ('fase4', '_cache_fase4')]:
         src = P(r.CFG['CACHE'], sub)
         if os.path.isdir(src): shutil.copytree(src, P(OUT, nm), dirs_exist_ok=True)
@@ -45,5 +48,10 @@ else:
     if os.environ.get('FASE3B', '1') == '1':
         import rupabumi_fase3b as f3b
         gagal3b = f3b.jalankan_fase3b([kode])
-    r.log(f'PROVINSI {kode} SELESAI. Fase 3B gagal: {gagal3b or "-"}.')
+    gagal6 = '-'
+    if os.environ.get('FASE6', '1') == '1' and os.path.exists(P(r.CFG['CACHE'], 'fase4', 'f6', 'status_sumber.json')):
+        import rupabumi_fase6 as f6
+        gagal6 = f6.jalankan_fase6([kode])
+    else: r.log(f'PROVINSI {kode}: fase 6 ditunda (cache sumber fase 6 belum ada)')
+    r.log(f'PROVINSI {kode} SELESAI. Fase 3B gagal: {gagal3b or "-"}. Fase 6 gagal: {gagal6 or "-"}.')
     r.log(f'PROVINSI {kode} SELESAI. Gagal fase 1: {gagal1 or "-"}; fase 2: {gagal2 or "-"}; fase 3: {gagal3 or "-"}; fase 4: {gagal4 or "-"}')
