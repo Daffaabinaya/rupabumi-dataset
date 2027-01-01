@@ -72,12 +72,12 @@ def ambil(url, data=None, tries=4, timeout=300, hdr=None):
 def ambil_json(url, body=None):
     data = json.dumps(body).encode() if body is not None else None
     return json.loads(ambil(url, data, hdr={'Content-Type': 'application/json'} if body is not None else None))
-def unduh(url, out, tries=4):
+def unduh(url, out, tries=4, timeout=900):
     if os.path.exists(out) and os.path.getsize(out) > 0: return out
     os.makedirs(os.path.dirname(out), exist_ok=True); err = None
     for i in range(tries):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=900) as s, open(out + '.part', 'wb') as d:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as s, open(out + '.part', 'wb') as d:
                 shutil.copyfileobj(s, d, 1 << 20)
             os.replace(out + '.part', out); return out
         except urllib.error.HTTPError as e:
@@ -146,7 +146,8 @@ def tiles_10deg(b, step=10):
 
 # ================= PERSIAPAN NASIONAL (sekali, dicache di Drive) =================
 def siap(nm, fn):
-    try: fn(); STATUS[nm] = 'siap'; log('fase 4 sumber siap:', nm)
+    t0 = time.time(); log('fase 4 sumber mulai:', nm)
+    try: fn(); STATUS[nm] = 'siap'; log('fase 4 sumber siap:', nm, f'({time.time() - t0:.0f} dtk)')
     except Exception as e: STATUS[nm] = 'gagal: ' + repr(e)[:160]; log('fase 4 SUMBER GAGAL (dilewati):', nm, repr(e)[:200]); traceback.print_exc()
 
 GH = 'https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL'
@@ -190,7 +191,7 @@ def terraclimate():
             calon += [f'{h}/fileServer/{nm}' for h in hosts] + [f'{h}/ncss/{nm}{sub}' for h in hosts] + [f'{h}/ncss/grid/{nm}{sub}' for h in hosts]
         err = None
         for u in calon:
-            try: unduh(u, out); err = None; break
+            try: unduh(u, out, tries=2, timeout=180); err = None; break
             except Exception as e: err = e
         if err: raise IOError(f'TerraClimate {v} gagal dari semua alamat: {err!r}'[:200])
 

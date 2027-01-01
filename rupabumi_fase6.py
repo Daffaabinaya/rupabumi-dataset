@@ -112,18 +112,30 @@ def siap_peat():
     d = P(F6, 'peat'); os.makedirs(d, exist_ok=True); out = P(d, 'gambut_indonesia.gpkg')
     if os.path.exists(out): return
     z = f4.unduh('https://archive.researchdata.leeds.ac.uk/251/5/Asia.zip', P(d, '_Asia.zip'))
-    shp = [n for n in zipfile.ZipFile(z).namelist() if n.lower().endswith('.shp')]
+    zf = zipfile.ZipFile(z); nama = zf.namelist(); log('   PEATMAP isi zip:', [n for n in nama if not n.endswith('/')][:20])
+    sumber = [f'/vsizip/{z}/{n}' for n in nama if n.lower().endswith(('.shp', '.gpkg', '.geojson'))]
+    for n in nama:                                   # zip di dalam zip
+        if n.lower().endswith('.zip'):
+            dz = P(d, '_dalam'); os.makedirs(dz, exist_ok=True); f = zf.extract(n, dz)
+            sumber += [f'/vsizip/{f}/{m}' for m in zipfile.ZipFile(f).namelist() if m.lower().endswith(('.shp', '.gpkg', '.geojson'))]
+    from pyproj import Transformer
     gs = []
-    for s in shp:
+    for s in sumber:
         try:
-            g = pyogrio.read_dataframe(f'/vsizip/{z}/{s}', bbox=tuple(f4.BOX))
+            info = pyogrio.read_info(s); crs = info.get('crs'); bb = tuple(f4.BOX)
+            if crs and 'EPSG:4326' not in str(crs).upper():        # kotak Indonesia diubah ke CRS berkas (banyak berkas PEATMAP berproyeksi)
+                tf = Transformer.from_crs(4326, crs, always_xy=True)
+                xs, ys = tf.transform([bb[0], bb[2], bb[0], bb[2]], [bb[1], bb[1], bb[3], bb[3]])
+                bb = (min(xs), min(ys), max(xs), max(ys))
+            g = pyogrio.read_dataframe(s, bbox=bb)
             if len(g):
-                g = g.to_crs(4326) if g.crs is not None and g.crs.to_epsg() != 4326 else (g.set_crs(4326) if g.crs is None else g)
+                g = g.set_crs(4326) if g.crs is None else g.to_crs(4326)
                 g = g[['geometry']].copy(); g['sumber_peta'] = os.path.splitext(os.path.basename(s))[0]; gs.append(g)
-        except Exception as e: log('   PEATMAP lewati', s, repr(e)[:80])
+            log('   PEATMAP', os.path.basename(s), len(g), 'poligon di kotak Indonesia')
+        except Exception as e: log('   PEATMAP lewati', s, repr(e)[:120])
     if not gs: raise IOError('PEATMAP Asia tidak memuat wilayah Indonesia')
     g = gpd.GeoDataFrame(pd.concat(gs, ignore_index=True), crs=4326)
-    g['geometry'] = shapely.make_valid(g.geometry.values); g.to_file(out, layer='gambut', driver='GPKG'); os.remove(z)
+    g['geometry'] = shapely.make_valid(g.geometry.values); g.to_file(out, layer='gambut', driver='GPKG'); os.remove(z); shutil.rmtree(P(d, '_dalam'), ignore_errors=True)
     log('   PEATMAP:', len(g), 'poligon')
 def siap_kodepos():
     d = P(F6, 'kodepos'); os.makedirs(d, exist_ok=True); out = P(d, 'kodepos_id.csv')
@@ -134,27 +146,22 @@ def siap_kodepos():
                          names=['negara', 'kode_pos', 'nama_tempat', 'adm1', 'kode1', 'adm2', 'kode2', 'adm3', 'kode3', 'lat', 'lon', 'akurasi'])
     df.to_csv(out, index=False); os.remove(z); log('   kode pos GeoNames:', len(df), 'baris')
 def siap_chl():
-    d = P(F6, 'laut'); os.makedirs(d, exist_ok=True); out = P(d, 'klorofil_a_2003_2022.tif')
+    d = P(F6, 'laut'); os.makedirs(P(d, 'chl_tahun'), exist_ok=True); out = P(d, 'klorofil_a_2003_2022.tif')
     if os.path.exists(out): return
-    import xarray as xr
     jum = None; nbul = None; tr = None
     for th in range(2003, 2023):
-        t0, t1 = f'{th}-01-01T00:00:00Z', f'{th}-12-31T00:00:00Z'
-        b = None
-        for la0, la1 in ((f4.BOX[3], f4.BOX[1]), (f4.BOX[1], f4.BOX[3])):     # urutan lintang mengikuti dataset
-            url = ('https://coastwatch.pfeg.noaa.gov/erddap/griddap/erdMH1chlamday.nc?chlorophyll'
-                   f'[({t0}):1:({t1})][({la0}):1:({la1})][({f4.BOX[0]}):1:({f4.BOX[2]})]')
-            try: b = f4.ambil(url, timeout=900); break
-            except Exception as e: log('   klorofil tahun', th, 'coba urutan lain', repr(e)[:80])
-        if b is None: continue
-        ds = xr.open_dataset(io.BytesIO(b)); a = ds['chlorophyll'].values.astype('float32')     # (bulan, lat, lon)
-        lat = ds['latitude'].values; lon = ds['longitude'].values; ds.close()
+        a = None
+        for dsid, var in (('erdMH1chlamday', 'chlorophyll'), ('erdMH1chlamday_R2022SQ', 'chlor_a'), ('erdMH1chlamday_R2022NRT', 'chlor_a')):   # ID lama bisa sudah dipensiunkan
+            try: a, lat, lon, bln = ambil_tahunan(dsid, var, th, P(d, 'chl_tahun')); break
+            except TimeoutError: raise
+            except Exception as e: log('   klorofil tahun', th, dsid, 'gagal', repr(e)[:80])
+        if a is None: continue
         if jum is None:
             jum = np.zeros((12,) + a.shape[1:], 'float64'); nbul = np.zeros((12,) + a.shape[1:], 'uint16')
             res = abs(float(lon[1] - lon[0])); tr = rasterio.transform.from_origin(float(lon.min()) - res / 2, float(lat.max()) + res / 2, res, res)
-            balik = lat[0] < lat[-1]
-        for i in range(a.shape[0]):
-            m = i % 12; v = a[i][::-1] if balik else a[i]; ok = np.isfinite(v) & (v > 0)
+        if a.shape[1:] != jum.shape[1:]: continue
+        for i, t in enumerate(bln):
+            m = int(t[5:7]) - 1; v = a[i]; ok = np.isfinite(v) & (v > 0)
             jum[m][ok] += v[ok]; nbul[m][ok] += 1
     if jum is None: raise IOError('ERDDAP klorofil tidak bisa diunduh')
     rata = np.where(nbul > 0, jum / np.maximum(nbul, 1), np.nan).astype('float32')
@@ -182,27 +189,41 @@ def siap_sst():
         for i, x in enumerate(arrs): o.write(x.astype('float32'), i + 1)
     os.remove(nc); log('   SST OISST siap')
 
-def siap_chirps():
-    d = P(F6, 'chirps'); os.makedirs(d, exist_ok=True); out = P(d, 'chirps_bulanan.tif')
-    if os.path.exists(out): return
+def ambil_tahunan(dsid, var, th, d):
+    """Satu tahun data bulanan ERDDAP untuk kotak Indonesia, disimpan per tahun supaya bisa dilanjutkan."""
     import xarray as xr
-    th1 = datetime.date.today().year - 1; lapis = []; desc = []; tr = None
+    f = P(d, f'{th}.npz')
+    if os.path.exists(f):
+        z = np.load(f); return z['a'], z['lat'], z['lon'], list(z['bulan'])
+    b = None; err = None
+    for la0, la1 in ((f4.BOX[3], f4.BOX[1]), (f4.BOX[1], f4.BOX[3])):      # urutan lintang mengikuti dataset
+        url = (f'https://coastwatch.pfeg.noaa.gov/erddap/griddap/{dsid}.nc?{var}'
+               f'[({th}-01-01T00:00:00Z):1:({th}-12-31T00:00:00Z)][({la0}):1:({la1})][({f4.BOX[0]}):1:({f4.BOX[2]})]')
+        try: b = ambil6(url); break
+        except TimeoutError: raise
+        except Exception as e: err = e
+    if b is None: raise IOError(f'{dsid} {th}: {err!r}'[:160])
+    ds = xr.open_dataset(io.BytesIO(b)); a = ds[var].values.astype('float32'); lat = ds['latitude'].values; lon = ds['longitude'].values
+    bulan = [f'{t.year}-{t.month:02d}' for t in pd.to_datetime(ds['time'].values)]; ds.close()
+    if lat[0] < lat[-1]: a = a[:, ::-1]; lat = lat[::-1]
+    pilih = [i for i, t in enumerate(bulan) if t.startswith(f'{th}-') and t not in bulan[:i]]
+    a = a[pilih]; bulan = [bulan[i] for i in pilih]
+    if len(bulan) < 12 and th < datetime.date.today().year: raise IOError(f'{dsid} {th}: hanya {len(bulan)} bulan')
+    np.savez_compressed(f, a=a, lat=lat, lon=lon, bulan=np.array(bulan)); return a, lat, lon, bulan
+
+def siap_chirps():
+    d = P(F6, 'chirps'); os.makedirs(P(d, 'tahun'), exist_ok=True); out = P(d, 'chirps_bulanan_v2.tif')
+    if os.path.exists(out): return
+    th1 = datetime.date.today().year - 1; lapis = []; desc = []; tr = None; shp = None
     for th in range(th1 - 34, th1 + 1):           # 35 tahun: 30 tahun normal + cadangan untuk SPI
-        b = None
-        for la0, la1 in ((f4.BOX[1], f4.BOX[3]), (f4.BOX[3], f4.BOX[1])):
-            url = ('https://coastwatch.pfeg.noaa.gov/erddap/griddap/chirps20GlobalMonthlyP05.nc?precip'
-                   f'[({th}-01-01T00:00:00Z):1:({th}-12-31T00:00:00Z)][({la0}):1:({la1})][({f4.BOX[0]}):1:({f4.BOX[2]})]')
-            try: b = f4.ambil(url, timeout=900); break
-            except Exception as e: err = e
-        if b is None: log('   CHIRPS bulanan tahun', th, 'lewati', repr(err)[:80]); continue
-        ds = xr.open_dataset(io.BytesIO(b)); a = ds['precip'].values.astype('float32'); lat = ds['latitude'].values; lon = ds['longitude'].values
-        tm = pd.to_datetime(ds['time'].values); ds.close()
-        if lat[0] < lat[-1]: a = a[:, ::-1]; lat = lat[::-1]
+        try: a, lat, lon, bln = ambil_tahunan('chirps20GlobalMonthlyP05', 'precip', th, P(d, 'tahun'))
+        except TimeoutError: raise
+        except Exception as e: log('   CHIRPS bulanan tahun', th, 'lewati', repr(e)[:80]); continue
         if tr is None:
             res = abs(float(lon[1] - lon[0])); tr = rasterio.transform.from_origin(float(lon.min()) - res / 2, float(lat.max()) + res / 2, res, res); shp = a.shape[1:]
         if a.shape[1:] != shp: continue
-        a[~np.isfinite(a) | (a < 0)] = -9999
-        for i, t in enumerate(tm): lapis.append(a[i]); desc.append(f'{t.year}-{t.month:02d}')
+        a = a.copy(); a[~np.isfinite(a) | (a < 0)] = -9999
+        for i, t in enumerate(bln): lapis.append(a[i]); desc.append(t)
     if len(lapis) < 120: raise IOError(f'CHIRPS bulanan ERDDAP hanya {len(lapis)} bulan')
     prof = dict(driver='GTiff', height=shp[0], width=shp[1], count=len(lapis), dtype='float32', crs='EPSG:4326', transform=tr, nodata=-9999,
                 compress='deflate', predictor=3, tiled=True, BIGTIFF='IF_SAFER')
@@ -211,8 +232,16 @@ def siap_chirps():
     log('   CHIRPS bulanan siap:', len(lapis), 'bulan', desc[0], 'sampai', desc[-1])
 
 SUMBER6 = [('Batas BPS', siap_bps_ab), ('Penduduk BPS', siap_bps_ps), ('PEATMAP', siap_peat), ('Kode pos', siap_kodepos), ('Klorofil-a', siap_chl), ('SST', siap_sst), ('CHIRPS bulanan', siap_chirps)]
+TENGGAT6 = [None]
+def sisa6():
+    return 1e9 if TENGGAT6[0] is None else TENGGAT6[0] - time.time()
+def ambil6(url):
+    """Unduhan ERDDAP dengan batas waktu pendek supaya satu server lambat tidak menghabiskan jatah persiapan."""
+    if sisa6() < 240: raise TimeoutError('jatah waktu sumber fase 6 habis; dilanjutkan di run berikut')
+    return f4.ambil(url, tries=2, timeout=int(min(420, max(60, sisa6() - 60))))
 def siapkan_fase6():
     os.makedirs(F6, exist_ok=True)
+    TENGGAT6[0] = time.time() + 60 * float(os.environ.get('FASE6_MENIT', '150'))
     for nm, fn in SUMBER6:
         t0 = time.time()
         try: fn(); STATUS6[nm] = 'siap'
@@ -442,7 +471,7 @@ def p6_laut(D, W):
 MUSIM = [('DJF', 'Desember-Februari', 2), ('MAM', 'Maret-Mei', 5), ('JJA', 'Juni-Agustus', 8), ('SON', 'September-November', 11)]
 def p6_hujan(D, W):
     if not siap6('CHIRPS bulanan'): D.prod.lewati('Hujan bulanan lengkap', 'sumber nasional belum siap'); return
-    src = P(F6, 'chirps', 'chirps_bulanan.tif')
+    src = P(F6, 'chirps', 'chirps_bulanan_v2.tif')
     with rasterio.open(src) as s: desc = list(s.descriptions); res = abs(s.transform.a)
     G = f4.grid_wilayah(D.poly, res, res); M = f4.M_untuk(D.poly, G)
     if not M.any(): M = np.ones(G.shape, bool)      # kab/kota sangat kecil: pakai semua sel yang tersentuh
@@ -508,7 +537,10 @@ def selesai6(dst):
     f = P(dst, 'SELESAI_FASE6.txt')
     if not os.path.exists(f): return False
     for l in open(f, encoding='utf-8'):
-        if l.startswith('tahap: '): return set(VERSI6) <= set(l[7:].strip())
+        if l.startswith('tahap: ') and not set(VERSI6) <= set(l[7:].strip()): return False
+        if l.startswith('sumber: '):
+            ada = set(x for x in l[8:].strip().split('|') if x)
+            return {k for k, v in STATUS6.items() if v == 'siap'} <= ada
     return False
 def olah6_wilayah(poly, slug_, rel, nama):
     dst = P(CFG['OUT'], rel)
@@ -527,7 +559,7 @@ def olah6_wilayah(poly, slug_, rel, nama):
         if str(v).startswith('gagal'): prod.lewati(k, 'sumber nasional gagal diunduh pada putaran ini')
     z = f3.kemas3(od, dst, nama, f'rupabumi_{slug_}', prod, grup_daftar=GRUP6, kepala='DATA TAMBAHAN (FASE 6)', label=LABEL6, sisip='f6_')
     open(P(dst, 'SELESAI_FASE6.txt'), 'w').write(f'{datetime.datetime.now().isoformat()}\n' + '\n'.join(z) + '\n' +
-                                                 '\n'.join(f'dilewati: {t} - {a}' for t, a in prod.dilewati) + f'\ntahap: {VERSI6}\n')
+                                                 '\n'.join(f'dilewati: {t} - {a}' for t, a in prod.dilewati) + f'\ntahap: {VERSI6}\nsumber: ' + '|'.join(sorted(k for k, v in STATUS6.items() if v == 'siap')) + '\n')
     if any('hujan_bulanan_lengkap' in x for x in z): hapus_chirps_lama(rel, slug_)
     shutil.rmtree(od, ignore_errors=True); gc.collect()
     log(f'fase 6 selesai {nama}: {len(z)} zip, {len(prod.daftar)} produk, {time.time() - t0:.0f} dtk')
