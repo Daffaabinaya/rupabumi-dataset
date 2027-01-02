@@ -12,6 +12,10 @@ on:
         description: 'Slug kab/kota dipisah spasi, misal banjarmasin (opsional, untuk uji)'
         required: false
         default: ''
+      hanya_deploy:
+        description: 'Isi ya untuk langsung deploy tanpa membangun ulang'
+        required: false
+        default: ''
 concurrency:
   group: generator-rupabumi
   cancel-in-progress: false
@@ -20,6 +24,7 @@ env:
   OUT_GEN: /home/runner/out_gen
 jobs:
   provinsi:
+    if: inputs.hanya_deploy != 'ya'
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -98,4 +103,6 @@ jobs:
           mkdir -p site/gen
           rclone copy "$REMOTE/_generator" site/gen --transfers 8
           printf '/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n' > site/_headers
-          npx -y wrangler@3 pages deploy site --project-name rupabumi-data --branch main
+          npx -y wrangler@3 pages project create rupabumi-data --production-branch main || echo "project sudah ada"
+          npx -y wrangler@3 pages deploy site --project-name rupabumi-data --branch main --commit-dirty=true
+          echo "### Deploy data generator: $(find site/gen -name '*.json' | wc -l) file" >> "$GITHUB_STEP_SUMMARY"
