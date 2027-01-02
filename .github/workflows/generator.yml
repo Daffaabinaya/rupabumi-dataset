@@ -59,7 +59,7 @@ jobs:
           set +e
           timeout 320m python -u generator_bangun.py "$KODE" $KAB 2>&1 | tee /tmp/bangun.log
           echo "kode keluar: $?"
-          { echo "### Provinsi $KODE"; echo '```'; grep -E " ok | GAGAL| satelit| kosong:| selesai|provinsi tidak|kab/kota|Error|Traceback" /tmp/bangun.log | tail -n 80; echo; ls -la "$OUT_GEN/$KODE" | tail -n 40; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### Provinsi $KODE"; echo '```'; grep -E " ok | GAGAL| satelit| kosong:| selesai|provinsi tidak|kab/kota|Error|Traceback" /tmp/bangun.log | tail -n 80; echo; ls -la "$OUT_GEN/$KODE" | tail -n 40; python3 -c "import json,glob,sys; [print(f.split('/')[-1], 'satelit='+('ya' if json.load(open(f)).get('r_sat') else 'tidak'), 'tema='+str(sum(1 for k,v in json.load(open(f)).items() if v))) for f in sorted(glob.glob(sys.argv[1]+'/*.json'))[:60] if not f.endswith('_indeks.json')]" "$OUT_GEN/$KODE"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit 0
       - name: Unggah hasil
         if: always()
