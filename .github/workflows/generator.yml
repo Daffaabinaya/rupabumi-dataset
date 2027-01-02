@@ -57,8 +57,9 @@ jobs:
         run: |
           ( while true; do sleep 300; rclone copy "$OUT_GEN/$KODE" "$REMOTE/_generator/$KODE" --transfers 4 --tpslimit 8 -q; done ) &
           set +e
-          timeout 320m python -u generator_bangun.py "$KODE" $KAB
+          timeout 320m python -u generator_bangun.py "$KODE" $KAB 2>&1 | tee /tmp/bangun.log
           echo "kode keluar: $?"
+          { echo "### Provinsi $KODE"; echo '```'; grep -E " ok | GAGAL| satelit| kosong:| selesai|provinsi tidak|kab/kota|Error|Traceback" /tmp/bangun.log | tail -n 80; echo; ls -la "$OUT_GEN/$KODE" | tail -n 40; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit 0
       - name: Unggah hasil
         if: always()
