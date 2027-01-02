@@ -63,11 +63,11 @@ def main():
                     info["png"] = "data:image/jpeg;base64," + base64.b64encode(open(jpg, "rb").read()).decode()
                     D["r_sat"] = info
             except Exception as e:
-                log("satelit gagal", k, str(e)[:300])
+                log("satelit gagal", k, str(e)[-400:].replace("\n", " | "))
             json.dump(D, open(p, "w"), separators=(",", ":"), ensure_ascii=False)
             log("ok", k, round(os.path.getsize(p) / 1e6, 2), "MB")
         except Exception as e:
-            gagal.append(k); log("GAGAL", k, str(e)[:800])
+            gagal.append(k); log("GAGAL", k, str(e)[-1200:].replace("\n", " | "))
         finally:
             shutil.rmtree(src, ignore_errors=True)
     json.dump({"prov": prov, "kab": sorted(os.path.basename(f)[:-5] for f in glob.glob(os.path.join(od, "*.json")) if not f.endswith("_indeks.json")), "gagal": gagal},
