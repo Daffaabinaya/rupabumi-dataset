@@ -1,0 +1,100 @@
+name: generator-rupabumi
+# Bangun data peta generator (satu JSON per kab/kota + citra Sentinel-2) dari zip di Drive.
+# Hasil ke Drive Rupabumi_Dataset/_generator/. Deploy ke Cloudflare Pages hanya bila secret CLOUDFLARE_API_TOKEN ada.
+on:
+  workflow_dispatch:
+    inputs:
+      kode:
+        description: 'Kode provinsi, misal 63 (kosongkan untuk semua)'
+        required: false
+        default: ''
+      kab:
+        description: 'Slug kab/kota dipisah spasi, misal banjarmasin (opsional, untuk uji)'
+        required: false
+        default: ''
+concurrency:
+  group: generator-rupabumi
+  cancel-in-progress: false
+env:
+  REMOTE: drive:Rupabumi_Dataset
+  OUT_GEN: /home/runner/out_gen
+jobs:
+  provinsi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        kode: ${{ fromJSON(inputs.kode != '' && format('["{0}"]', inputs.kode) || '["11","12","13","14","15","16","17","18","19","21","31","32","33","34","35","36","51","52","53","61","62","63","64","65","71","72","73","74","75","76","81","82","91","92","93","94","95","96"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Siapkan rclone
+        env:
+          RCLONE_DRIVE_TOKEN: ${{ secrets.RCLONE_DRIVE_TOKEN }}
+          RCLONE_CLIENT_ID: ${{ secrets.RCLONE_CLIENT_ID }}
+          RCLONE_CLIENT_SECRET: ${{ secrets.RCLONE_CLIENT_SECRET }}
+        run: |
+          curl -fsSL https://rclone.org/install.sh | sudo bash
+          mkdir -p ~/.config/rclone
+          printf '[drive]\ntype = drive\nscope = drive\nclient_id = %s\nclient_secret = %s\ntoken = %s\n' "$RCLONE_CLIENT_ID" "$RCLONE_CLIENT_SECRET" "$RCLONE_DRIVE_TOKEN" > ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Pasang pustaka
+        run: pip -q install geopandas pyogrio rasterio shapely pandas numpy pillow pystac-client planetary-computer odc-stac
+      - name: Ambil hasil yang sudah ada (dilewati)
+        env:
+          KODE: ${{ matrix.kode }}
+        run: |
+          mkdir -p "$OUT_GEN/$KODE"
+          rclone copy "$REMOTE/_generator/$KODE" "$OUT_GEN/$KODE" --transfers 8 || true
+      - name: Bangun data generator
+        env:
+          KODE: ${{ matrix.kode }}
+          KAB: ${{ inputs.kab }}
+        run: |
+          ( while true; do sleep 300; rclone copy "$OUT_GEN/$KODE" "$REMOTE/_generator/$KODE" --transfers 4 --tpslimit 8 -q; done ) &
+          set +e
+          timeout 320m python -u generator_bangun.py "$KODE" $KAB
+          echo "kode keluar: $?"
+          exit 0
+      - name: Unggah hasil
+        if: always()
+        env:
+          KODE: ${{ matrix.kode }}
+        run: rclone copy "$OUT_GEN/$KODE" "$REMOTE/_generator/$KODE" --transfers 4 --tpslimit 8
+
+  deploy:
+    needs: provinsi
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Cek token Cloudflare
+        id: cf
+        env:
+          T: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: if [ -n "$T" ]; then echo "ada=1" >> $GITHUB_OUTPUT; else echo "ada=0" >> $GITHUB_OUTPUT; echo "Token Cloudflare belum diisi, deploy dilewati."; fi
+      - name: Siapkan rclone
+        if: steps.cf.outputs.ada == '1'
+        env:
+          RCLONE_DRIVE_TOKEN: ${{ secrets.RCLONE_DRIVE_TOKEN }}
+          RCLONE_CLIENT_ID: ${{ secrets.RCLONE_CLIENT_ID }}
+          RCLONE_CLIENT_SECRET: ${{ secrets.RCLONE_CLIENT_SECRET }}
+        run: |
+          curl -fsSL https://rclone.org/install.sh | sudo bash
+          mkdir -p ~/.config/rclone
+          printf '[drive]\ntype = drive\nscope = drive\nclient_id = %s\nclient_secret = %s\ntoken = %s\n' "$RCLONE_CLIENT_ID" "$RCLONE_CLIENT_SECRET" "$RCLONE_DRIVE_TOKEN" > ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
+      - name: Kumpulkan dan deploy ke Cloudflare Pages (project rupabumi-data)
+        if: steps.cf.outputs.ada == '1'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          mkdir -p site/gen
+          rclone copy "$REMOTE/_generator" site/gen --transfers 8
+          printf '/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=86400\n' > site/_headers
+          npx -y wrangler@3 pages deploy site --project-name rupabumi-data --branch main
