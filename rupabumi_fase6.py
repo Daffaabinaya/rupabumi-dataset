@@ -202,9 +202,23 @@ def ambil_tahunan(dsid, var, th, d):
         try: b = ambil6(url); break
         except TimeoutError: raise
         except Exception as e: err = e
-    if b is None: raise IOError(f'{dsid} {th}: {err!r}'[:160])
+    if b is None and dsid.startswith('chirps'):        # cadangan: IRI Data Library (Columbia), data CHIRPS yang sama, tanpa akun
+        url = ('https://iridl.ldeo.columbia.edu/SOURCES/.UCSB/.CHIRPS/.v2p0/.monthly/.global/.precipitation/'
+               f'X/{f4.BOX[0]}/{f4.BOX[2]}/RANGEEDGES/Y/{f4.BOX[1]}/{f4.BOX[3]}/RANGEEDGES/T/(Jan%20{th})/(Dec%20{th})/RANGEEDGES/data.nc')
+        try:
+            b = ambil6(url); ds = xr.open_dataset(io.BytesIO(b), decode_times=False)
+            a = ds['precipitation'].values.astype('float32'); lat = ds['Y'].values; lon = ds['X'].values
+            bulan = [f'{1960 + int(math.floor(t)) // 12}-{int(math.floor(t)) % 12 + 1:02d}' for t in ds['T'].values]; ds.close()
+            if a.ndim == 3 and a.shape[0] != len(bulan): a = np.moveaxis(a, -1, 0)
+            return simpan_tahun(f, th, dsid, a, lat, lon, bulan)
+        except TimeoutError: raise
+        except Exception as e: err = f'{err!r} / IRI {e!r}'
+    if b is None: raise IOError(f'{dsid} {th}: {err}'[:200])
     ds = xr.open_dataset(io.BytesIO(b)); a = ds[var].values.astype('float32'); lat = ds['latitude'].values; lon = ds['longitude'].values
     bulan = [f'{t.year}-{t.month:02d}' for t in pd.to_datetime(ds['time'].values)]; ds.close()
+    return simpan_tahun(f, th, dsid, a, lat, lon, bulan)
+
+def simpan_tahun(f, th, dsid, a, lat, lon, bulan):
     if lat[0] < lat[-1]: a = a[:, ::-1]; lat = lat[::-1]
     pilih = [i for i, t in enumerate(bulan) if t.startswith(f'{th}-') and t not in bulan[:i]]
     a = a[pilih]; bulan = [bulan[i] for i in pilih]
