@@ -50,8 +50,17 @@ def enc(geom, tol=0.0, nd=5):
         return None
     if tol:
         geom = geom.simplify(tol, preserve_topology=True)
+    if geom.geom_type == "GeometryCollection":
+        from shapely.ops import unary_union
+        pol = [g for g in geom.geoms if g.geom_type in ("Polygon", "MultiPolygon")]
+        lin = [g for g in geom.geoms if g.geom_type in ("LineString", "MultiLineString")]
+        geom = unary_union(pol) if pol else (unary_union(lin) if lin else None)
+        if geom is None or geom.is_empty or geom.geom_type == "GeometryCollection":
+            return None
     m = mapping(geom)
-    t = m["type"]; c = m["coordinates"]
+    t = m["type"]; c = m.get("coordinates")
+    if c is None:
+        return None
     r = lambda ring: [[round(x, nd), round(y, nd)] for x, y, *_ in ring]
     if t == "Polygon":
         return [[r(x) for x in c]]
@@ -92,8 +101,14 @@ NAMA = os.environ.get("NAMA_TAMPIL") or kab.nama.iloc[0]
 data = {"meta": {"nama": NAMA, "prov": os.environ.get("PROV_TAMPIL") or (kab.provinsi.iloc[0] if "provinsi" in kab else ""), "bbox": [minx, miny, maxx, maxy],
                   "lat0": lat0, "luas_ha": round(area_ha(KAB), 1)}}
 data["kab"] = enc(KAB, 0.00003)
-data["kec"] = [{"n": r.nama, "g": enc(r.geometry, 0.00003)} for r in kec.itertuples() if not r.geometry.is_empty]
-data["kel"] = [{"n": r.nama, "k": r.kecamatan, "g": enc(r.geometry, 0.00003)} for r in kel.itertuples() if not r.geometry.is_empty]
+data["kec"] = [{"n": getattr(r, "nama", ""), "g": enc(r.geometry, 0.00003)} for r in kec.itertuples() if not r.geometry.is_empty]
+def _a(r, *ns):
+    for n in ns:
+        v = getattr(r, n, None)
+        if v is not None and str(v) not in ("", "nan", "None"):
+            return str(v)
+    return ""
+data["kel"] = [{"n": _a(r, "nama", "desa", "nama_desa", "kelurahan"), "k": _a(r, "kecamatan", "nama_kec", "kec"), "g": enc(r.geometry, 0.00003)} for r in kel.itertuples() if not r.geometry.is_empty]
 
 # kab sekitar (Kalsel) untuk konteks + inset
 rows = []
@@ -159,7 +174,7 @@ lu["geometry"] = lu.geometry.intersection(KAB)
 lu = lu[~lu.geometry.is_empty]
 lu_u = lu.dissolve("kl") if len(lu) else gpd.GeoDataFrame({"kl": []}, geometry=[], crs=4326).set_index("kl")
 lu_u["ha"] = lu_u.to_crs(32750).area / 1e4
-data["lahan"] = {k: enc(r.geometry, 0.00002 * F) for k, r in lu_u.iterrows()}
+data["lahan"] = {k: g for k, r in lu_u.iterrows() if (g := enc(r.geometry, 0.00002 * F))}
 data["st_lahan"] = sorted([[k, round(r.ha, 1)] for k, r in lu_u.iterrows()], key=lambda x: -x[1])
 
 # ---------- POI
