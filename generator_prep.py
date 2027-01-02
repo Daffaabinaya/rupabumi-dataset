@@ -189,6 +189,11 @@ data["st_poi"] = [[k, int((poi.kelompok == k).sum())] for k in keep]
 
 # ---------- rasters
 def raster_png(path, classify, colors, band=1, nod0=False):
+    try:
+        return _raster_png(path, classify, colors, band, nod0)
+    except Exception as e:
+        print("raster dilewati:", os.path.basename(str(path)), str(e)[:160]); return None
+def _raster_png(path, classify, colors, band=1, nod0=False):
     r = rasterio.open(path)
     from rasterio.enums import Resampling
     k = max(1, math.ceil(max(r.width, r.height) / 1400))
@@ -229,11 +234,14 @@ def wc(a):
         o[a == c] = i
     return o
 data["r_wc"] = raster_png(P("tutupan_lahan_esa_worldcover_2021", "tutupan_lahan_esa_worldcover_2021.tif"), wc, wc_cols)
-data["r_wc"]["kode"] = wc_codes
+if data["r_wc"]: data["r_wc"]["kode"] = wc_codes
 
 # DEM kelas ketinggian (Banjarmasin rendah: kelas rinci)
-_d = rasterio.open(P("dem_copernicus_glo30", "dem_copernicus_glo30.tif")); _k = max(1, math.ceil(max(_d.width, _d.height) / 1400))
-_v = _d.read(1, out_shape=(_d.height // _k, _d.width // _k)); _v = _v[(_v != _d.nodata) & np.isfinite(_v)]
+try:
+    _d = rasterio.open(P("dem_copernicus_glo30", "dem_copernicus_glo30.tif")); _k = max(1, math.ceil(max(_d.width, _d.height) / 1400))
+    _v = _d.read(1, out_shape=(_d.height // _k, _d.width // _k)); _v = _v[(_v != _d.nodata) & np.isfinite(_v)]
+except Exception:
+    _v = np.array([])
 _mx = float(np.percentile(_v, 99)) if _v.size else 10
 if _mx <= 15:
     dem_bins = [0, 2, 4, 6, 8, 10]; dem_lbl = ["< 0 m", "0 - 2 m", "2 - 4 m", "4 - 6 m", "6 - 8 m", "8 - 10 m", "> 10 m"]
@@ -243,14 +251,14 @@ else:
     dem_bins = [0, 100, 250, 500, 1000, 2000]; dem_lbl = ["< 0 m", "0 - 100 m", "100 - 250 m", "250 - 500 m", "500 - 1.000 m", "1.000 - 2.000 m", "> 2.000 m"]
 dem_cols = ["#2b83ba", "#80bfab", "#c7e8ad", "#ffffbf", "#fdc980", "#f07c4a", "#d7191c"]
 data["r_dem"] = raster_png(P("dem_copernicus_glo30", "dem_copernicus_glo30.tif"), lambda a: np.digitize(a, dem_bins), dem_cols)
-data["r_dem"]["kelas"] = dem_lbl
+if data["r_dem"]: data["r_dem"]["kelas"] = dem_lbl
 
 # lereng (band 2 = persen)
 sl_bins = [8, 15, 25, 40]
 sl_cols = ["#1a9641", "#a6d96a", "#ffffbf", "#fdae61", "#d7191c"]
 data["r_lereng"] = raster_png(P("kemiringan_lereng_derajat_persen", "kemiringan_lereng_derajat_persen.tif"),
                               lambda a: np.digitize(a, sl_bins), sl_cols, band=2)
-data["r_lereng"]["kelas"] = ["0 - 8 % (datar)", "8 - 15 % (landai)", "15 - 25 % (agak curam)", "25 - 40 % (curam)", "> 40 % (sangat curam)"]
+if data["r_lereng"]: data["r_lereng"]["kelas"] = ["0 - 8 % (datar)", "8 - 15 % (landai)", "15 - 25 % (agak curam)", "25 - 40 % (curam)", "> 40 % (sangat curam)"]
 
 # penduduk HRSL: orang per piksel 30 m -> jiwa/km2
 px_km2 = (0.0002777777777780012 * M_PER_DEG_LON) * (0.0002777777777780012 * M_PER_DEG_LAT) / 1e6
@@ -263,19 +271,22 @@ def pdc(a):
     pad = np.zeros((H2, W2)); pad[:h, :w] = a
     blk = pad.reshape(H2 // B, B, W2 // B, B).sum(axis=(1, 3)) / (B * B * px_km2)
     d = np.kron(blk, np.ones((B, B)))[:h, :w]
-    print("pend persentil", np.percentile(blk[blk > 0], [10, 30, 50, 70, 90]))
+    if (blk > 0).any(): print("pend persentil", np.percentile(blk[blk > 0], [10, 30, 50, 70, 90]))
     return np.digitize(d, pd_bins)
 rp = raster_png(P("penduduk_meta_hrsl_30m", "penduduk_meta_hrsl_30m.tif"), pdc, pd_cols, nod0=True)
-rp['catatan'] = 'dirata-rata per sel 250 m'
-rp["kelas"] = ["Tidak berpenghuni", "< 2.500 jiwa/km²", "2.500 - 5.000", "5.000 - 7.500", "7.500 - 10.000", "> 10.000 jiwa/km²"]
+if rp: rp['catatan'] = 'dirata-rata per sel 250 m'
+if rp: rp["kelas"] = ["Tidak berpenghuni", "< 2.500 jiwa/km²", "2.500 - 5.000", "5.000 - 7.500", "7.500 - 10.000", "> 10.000 jiwa/km²"]
 data["r_pend"] = rp
 
 # hillshade abu-abu untuk peta dasar relief (seluruh kotak, tidak dipotong)
-_r = rasterio.open(P("hillshade", "hillshade.tif")); _k = max(1, math.ceil(max(_r.width, _r.height) / 1400)); _a = _r.read(1, out_shape=(_r.height // _k, _r.width // _k)).astype("float32")
-_al = np.where(_a > 0, 255, 0).astype("uint8"); _g = np.clip(_a, 0, 255).astype("uint8")
-_im = Image.fromarray(np.dstack([_g, _g, _g, _al]), "RGBA"); _buf = io.BytesIO(); _im.save(_buf, "PNG", optimize=True)
-_b = _r.bounds
-data["r_hs"] = {"png": "data:image/png;base64," + base64.b64encode(_buf.getvalue()).decode(), "b": [_b.left, _b.bottom, _b.right, _b.top]}
+try:
+    _r = rasterio.open(P("hillshade", "hillshade.tif")); _k = max(1, math.ceil(max(_r.width, _r.height) / 1400)); _a = _r.read(1, out_shape=(_r.height // _k, _r.width // _k)).astype("float32")
+    _al = np.where(_a > 0, 255, 0).astype("uint8"); _g = np.clip(_a, 0, 255).astype("uint8")
+    _im = Image.fromarray(np.dstack([_g, _g, _g, _al]), "RGBA"); _buf = io.BytesIO(); _im.save(_buf, "PNG", optimize=True)
+    _b = _r.bounds
+    data["r_hs"] = {"png": "data:image/png;base64," + base64.b64encode(_buf.getvalue()).decode(), "b": [_b.left, _b.bottom, _b.right, _b.top]}
+except Exception as e:
+    print("hillshade dilewati:", str(e)[:160]); data["r_hs"] = None
 
 # ---------- kepadatan bangunan (grid 250 m)
 bg = baca(os.path.dirname(P("bangunan", "bangunan.gpkg")), "bangunan", columns=["luas_m2"])
