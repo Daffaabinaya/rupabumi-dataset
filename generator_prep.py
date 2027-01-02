@@ -314,6 +314,38 @@ data["st_bangunan"] = [round(float(cg[cg.k == i].ha.sum()), 1) for i in range(5)
 data["n_bangunan"] = int(len(bg))
 
 os.makedirs(OUT, exist_ok=True)
+# ---------- batas ukuran: file besar lambat dibuka di HP (Sleman 8,5 MB ~74 dtk)
+BATAS = float(os.environ.get("BATAS_MB", "3.8")) * 1e6
+def _uk():
+    return len(json.dumps(data, separators=(",", ":"), ensure_ascii=False))
+def _bulat(o, nd):
+    # bulatkan koordinat bersarang, buang titik kembar berurutan
+    if isinstance(o, list) and len(o) == 2 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in o):
+        return [round(o[0], nd), round(o[1], nd)]
+    if isinstance(o, list):
+        r = [_bulat(x, nd) for x in o]
+        if len(r) > 2 and all(isinstance(x, list) and len(x) == 2 and all(isinstance(y, (int, float)) for y in x) for x in r[:3]):
+            q = [r[0]] + [b for a, b in zip(r, r[1:]) if a != b]
+            return q
+        return r
+    if isinstance(o, dict):
+        return {k: (_bulat(v, nd) if k in ("g",) or isinstance(v, list) else v) for k, v in o.items()}
+    return o
+VEK = ["kab", "kec", "kel", "sekitar", "jalan", "sungai", "air", "lahan", "bangunan", "kalsel", "indo", "prov_outline"]
+langkah = []
+if _uk() > BATAS:
+    data["jalan"]["setapak"] = []; langkah.append("tanpa jalan setapak")
+if _uk() > BATAS:
+    data["jalan"]["lingkungan"] = []; langkah.append("tanpa jalan lingkungan")
+for nd in (4,):
+    if _uk() > BATAS:
+        for k in VEK:
+            if k in data and k not in ("indo", "kalsel"):
+                data[k] = _bulat(data[k], nd)
+        langkah.append("koordinat %d desimal" % nd)
+if langkah:
+    data["meta"]["ringkas"] = langkah
+    print("dipangkas:", ", ".join(langkah))
 s = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
 open(os.path.join(OUT, SLUG + ".json"), "w").write(s)
 print("ukuran", len(s) / 1e6, "MB")

@@ -11,6 +11,31 @@ TEMA = ["batas_wilayah", "jalan_dan_rel", "sungai_dan_perairan", "penggunaan_lah
         "tutupan_lahan_esa_worldcover_2021", "dem_copernicus_glo30", "kemiringan_lereng_derajat_persen",
         "penduduk_meta_hrsl_30m", "hillshade", "bangunan"]
 
+ULANG = set(os.environ.get("ULANG", "").split())
+PERIKSA = os.environ.get("PERIKSA", "") == "ya"
+def perlu_ulang(p, k):
+    """bangun ulang bila diminta, file terlalu besar, citra satelit tidak ada, atau citra berlubang hitam"""
+    if k in ULANG:
+        return True
+    if not PERIKSA:
+        return False
+    if os.path.getsize(p) > 5.2e6:
+        return True
+    try:
+        D = json.load(open(p)); r = D.get("r_sat")
+        if not r:
+            return True
+        import io
+        from PIL import Image
+        import numpy as np
+        im = Image.open(io.BytesIO(base64.b64decode(r["png"].split(",", 1)[1])))
+        if im.mode == "RGBA":
+            return False
+        a = np.asarray(im.convert("RGB")).astype("int16").sum(-1)
+        return (a < 6).mean() > 0.01
+    except Exception:
+        return True
+
 def log(*a): print(datetime.datetime.utcnow().strftime("%H:%M:%S"), *a, flush=True)
 def sh(*c): return subprocess.run(c, capture_output=True, text=True)
 def lsd(path): return [x.strip("/") for x in sh("rclone", "lsf", path, "--dirs-only").stdout.split() if x.strip("/")]
@@ -47,7 +72,7 @@ def main():
     od = os.path.join(OUT, kode); os.makedirs(od, exist_ok=True)
     gagal = []
     for k in kabs:
-        if os.path.exists(os.path.join(od, k + ".json")): continue
+        if os.path.exists(os.path.join(od, k + ".json")) and not perlu_ulang(os.path.join(od, k + ".json"), k): continue
         src = os.path.join(TMP, "kab", k)
         try:
             ambil(f"{REMOTE}/paket/kabkota/{prov}/{k}", k, src, TEMA)
@@ -60,12 +85,12 @@ def main():
                 jpg = os.path.join(TMP, k + "_sat.jpg")
                 info = S.buat(x0 - dx, y0 - dy, x1 + dx, y1 + dy, jpg)
                 if info:
-                    info["png"] = "data:image/jpeg;base64," + base64.b64encode(open(jpg, "rb").read()).decode()
+                    info["png"] = "data:" + info.pop("mime", "image/jpeg") + ";base64," + base64.b64encode(open(jpg, "rb").read()).decode()
                     D["r_sat"] = info
             except Exception as e:
                 log("satelit gagal", k, str(e)[-400:].replace("\n", " | "))
             json.dump(D, open(p, "w"), separators=(",", ":"), ensure_ascii=False)
-            log("ok", k, round(os.path.getsize(p) / 1e6, 2), "MB")
+            log("ok", k, round(os.path.getsize(p) / 1e6, 2), "MB", "|".join(D["meta"].get("ringkas", [])), "celah_satelit=%s" % (D.get("r_sat") or {}).get("celah", "-"))
         except Exception as e:
             gagal.append(k); log("GAGAL", k, str(e)[-1200:].replace("\n", " | "))
         finally:
