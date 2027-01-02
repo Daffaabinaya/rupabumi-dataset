@@ -42,6 +42,9 @@ def rd(t, f, layer):
     g = baca(os.path.dirname(P(t, f)), layer)
     if g is None:
         print("kosong:", t, layer); return kosong()
+    for c in COLS:
+        if c not in g.columns:
+            g[c] = None
     return g
 
 def enc(geom, tol=0.0, nd=5):
